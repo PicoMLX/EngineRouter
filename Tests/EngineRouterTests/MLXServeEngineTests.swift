@@ -20,6 +20,62 @@ struct MLXServeEngineTests {
     }
 }
 
+/// An engine over entry points that stand in for the library: its model's
+/// weights take 100 bytes, and an open records the limit it is handed and fails.
+@Suite(.serialized)
+struct MLXServeMemoryLimitTests {
+    private static let openedWithLimit = Mutex<Int64?>(nil)
+
+    private let model = EngineModel(id: "fake", directory: URL(fileURLWithPath: "/models/fake"))
+
+    private func engine(memoryLimit: Int?) -> MLXServeEngine {
+        let library = MLXServeLibrary(
+            canServe: { _ in 1 }, loadBytes: { _ in 100 },
+            open: { _, limit, _, _ in
+                MLXServeMemoryLimitTests.openedWithLimit.withLock { $0 = limit }
+                return nil
+            },
+            close: { _ in }, tokenize: { _, _, _, _, _ in -1 }, detokenize: { _, _, _, _, _ in -1 },
+            submit: { _, _, _, _, _, _, _, _, _ in 1 }, cancel: { _, _ in }, memory: { _, _ in -1 },
+            trim: { _, _ in 0 })
+        return MLXServeEngine(library: library, memoryLimit: memoryLimit)
+    }
+
+    @Test
+    func aModelIsChargedItsLimitAndWithoutOneItsWeights() async throws {
+        #expect(try await engine(memoryLimit: 1_000).loadBytes(model) == 1_000)
+        #expect(try await engine(memoryLimit: nil).loadBytes(model) == 100)
+        #expect(try await engine(memoryLimit: 0).loadBytes(model) == 100)
+    }
+
+    @Test
+    func weightsLargerThanTheLimitAreRefusedBeforeAnythingLoads() async {
+        await #expect {
+            try await engine(memoryLimit: 99).loadBytes(model)
+        } throws: { error in
+            guard case MLXServeError.model = error else { return false }
+            return true
+        }
+    }
+
+    @Test
+    func theLibraryOpensTheModelWithTheLimit() async {
+        for (limit, handed): (Int?, Int64) in [(1_000, 1_000), (nil, 0)] {
+            await #expect(throws: MLXServeError.self) { try await engine(memoryLimit: limit).open(model) }
+            #expect(Self.openedWithLimit.withLock { $0 } == handed)
+        }
+    }
+
+    @Test
+    func theRouterKeepsTheLimitInsideItsBudget() async {
+        let router = Router(engines: [engine(memoryLimit: 1_000)], memoryBudget: 500)
+
+        await #expect(throws: RouterError.insufficientMemory(needed: 1_000, available: 500)) {
+            try await router.open(model)
+        }
+    }
+}
+
 /// A model over entry points that stand in for the library. C function
 /// pointers capture nothing, so what they record lives in `FakeLibrary`.
 @Suite(.serialized)
@@ -35,7 +91,7 @@ struct MLXServeModelTests {
 
     private func model(close: @escaping MLXServeLibrary.Close = { _ in }) -> MLXServeModel {
         let library = MLXServeLibrary(
-            canServe: { _ in 1 }, loadBytes: { _ in 1 }, open: { _, _, _ in nil }, close: close,
+            canServe: { _ in 1 }, loadBytes: { _ in 1 }, open: { _, _, _, _ in nil }, close: close,
             // One token per byte of the text it is handed.
             tokenize: { _, text, length, out, capacity in
                 if let text, let out {
@@ -198,6 +254,28 @@ struct MLXServeLiveTests {
         await router.close("mlx-serve-live")
         #expect(await router.status().isEmpty)
         await #expect(throws: MLXServeError.closed) { try await loaded.tokenize("x") }
+    }
+
+    @Test(.timeLimit(.minutes(10)))
+    func aModelWithAMemoryLimitGeneratesWithinIt() async throws {
+        let model = try model
+        // The weights, mlx-serve's reserve for the system, which it keeps
+        // inside the limit (at most 8 GiB), and 2 GiB for requests.
+        let limit = try await engine.loadBytes(model) + (10 << 30)
+        let limited = try MLXServeEngine(
+            libraryURL: URL(fileURLWithPath: try #require(LiveMLXServe.library)), memoryLimit: limit)
+        let router = Router(engines: [limited], memoryBudget: limit)
+        let loaded = try await router.open(model)
+        #expect(await router.status().first?.loadBytes == limit)
+
+        let prompt = try await loaded.tokenize(Self.prompt)
+        let (tokens, _) = try await run(loaded, EngineRequest(promptTokens: prompt, maxTokens: 8, temperature: 0))
+        #expect(tokens.count == 8)
+        let memory = await loaded.memory()
+        print("mlx-serve held \(memory.active + memory.cache) of its \(limit) byte limit")
+        #expect(memory.active + memory.cache <= limit)
+
+        await router.close(model.id)
     }
 
     /// Holds for any model: one whose reply stops within the limit shows the stop token.

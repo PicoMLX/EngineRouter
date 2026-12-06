@@ -260,9 +260,17 @@ let router = Router(
   symbol hidden, so it runs in a process that also uses Swift MLX. Each copy
   keeps its own memory accounting.
 - It opens one model per process and does its own memory admission, so the
-  engine is exclusive. While a model is open, its copy of MLX has a wired
-  limit of the machine's recommended working set and a buffer cache limit of
-  8 GB.
+  engine is exclusive. Without a memory limit it plans as if the Mac were its
+  own: it sizes the context against the GPU's recommended working set, and
+  admits each request and wires memory against the RAM free at that moment.
+  Its buffer pool is capped at a sixteenth of RAM, between 2 and 8 GB.
+- In a process that also runs other GPU work, Swift MLX included, give the
+  engine a `memoryLimit`. The context, request admission, wired memory and
+  buffer pool then stay within it, and the router charges the limit instead
+  of the weights. mlx-serve keeps its reserve for the system (an eighth of
+  RAM, between 2 and 8 GB) inside the limit when it sizes the context, so
+  leave room for it. A model whose weights do not fit the limit is refused
+  before it loads.
 - Only the MLX engine is in the library: no llama.cpp, ds4, Neural Engine,
   images or outside plugins. The chat template is not loaded, as the app
   renders prompts.

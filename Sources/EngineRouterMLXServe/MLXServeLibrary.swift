@@ -17,7 +17,10 @@ final class MLXServeLibrary: @unchecked Sendable {
 
     typealias CanServe = @convention(c) (UnsafePointer<CChar>?) -> Int32
     typealias LoadBytes = @convention(c) (UnsafePointer<CChar>?) -> Int64
-    typealias Open = @convention(c) (UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int32) -> UnsafeMutableRawPointer?
+    /// The model directory, the memory limit in bytes (0 for none), and a buffer for why the model did not open.
+    typealias Open = @convention(c) (
+        UnsafePointer<CChar>?, Int64, UnsafeMutablePointer<CChar>?, Int32
+    ) -> UnsafeMutableRawPointer?
     typealias Close = @convention(c) (UnsafeMutableRawPointer?) -> Void
     /// The text is UTF-8 bytes with a length, so it can hold NUL characters.
     typealias Tokenize = @convention(c) (
@@ -35,7 +38,7 @@ final class MLXServeLibrary: @unchecked Sendable {
     typealias Trim = @convention(c) (UnsafeMutableRawPointer?, Int64) -> Int64
 
     /// The version of the library's C interface this adapter is written against.
-    static let interfaceVersion: Int32 = 2
+    static let interfaceVersion: Int32 = 3
 
     /// Opening and closing a model block, so they run off Swift's cooperative executor.
     static let queue = DispatchQueue(label: "enginerouter.mlx-serve", qos: .userInitiated)
