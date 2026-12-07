@@ -28,50 +28,43 @@ struct MLXServeMemoryLimitTests {
 
     private let model = EngineModel(id: "fake", directory: URL(fileURLWithPath: "/models/fake"))
 
-    private func engine(memoryLimit: Int?) -> MLXServeEngine {
-        let library = MLXServeLibrary(
-            canServe: { _ in 1 }, loadBytes: { _ in 100 },
-            open: { _, limit, _, _ in
-                MLXServeMemoryLimitTests.openedWithLimit.withLock { $0 = limit }
-                return nil
-            },
-            close: { _ in }, tokenize: { _, _, _, _, _ in -1 }, detokenize: { _, _, _, _, _ in -1 },
-            submit: { _, _, _, _, _, _, _, _, _ in 1 }, cancel: { _, _ in }, memory: { _, _ in -1 },
-            trim: { _, _ in 0 })
-        return MLXServeEngine(library: library, memoryLimit: memoryLimit)
+    private let engine = MLXServeEngine(library: MLXServeLibrary(
+        canServe: { _ in 1 }, loadBytes: { _ in 100 },
+        open: { _, limit, _, _ in
+            MLXServeMemoryLimitTests.openedWithLimit.withLock { $0 = limit }
+            return nil
+        },
+        close: { _ in }, tokenize: { _, _, _, _, _ in -1 }, detokenize: { _, _, _, _, _ in -1 },
+        submit: { _, _, _, _, _, _, _, _, _ in 1 }, cancel: { _, _ in }, memory: { _, _ in -1 },
+        trim: { _, _ in 0 }))
+
+    @Test
+    func theEngineReportsTheWeightsAndTakesALimit() async throws {
+        #expect(try await engine.loadBytes(model) == 100)
+        #expect(engine.acceptsMemoryLimit)
     }
 
     @Test
-    func aModelIsChargedItsLimitAndWithoutOneItsWeights() async throws {
-        #expect(try await engine(memoryLimit: 1_000).loadBytes(model) == 1_000)
-        #expect(try await engine(memoryLimit: nil).loadBytes(model) == 100)
-        #expect(try await engine(memoryLimit: 0).loadBytes(model) == 100)
-    }
-
-    @Test
-    func weightsLargerThanTheLimitAreRefusedBeforeAnythingLoads() async {
-        await #expect {
-            try await engine(memoryLimit: 99).loadBytes(model)
-        } throws: { error in
-            guard case MLXServeError.model = error else { return false }
-            return true
-        }
-    }
-
-    @Test
-    func theLibraryOpensTheModelWithTheLimit() async {
+    func theLibraryOpensTheModelWithTheLimitItIsHanded() async {
         for (limit, handed): (Int?, Int64) in [(1_000, 1_000), (nil, 0)] {
-            await #expect(throws: MLXServeError.self) { try await engine(memoryLimit: limit).open(model) }
+            await #expect(throws: MLXServeError.self) { try await engine.open(model, memoryLimit: limit) }
             #expect(Self.openedWithLimit.withLock { $0 } == handed)
         }
+        await #expect(throws: MLXServeError.self) { try await engine.open(model) }
+        #expect(Self.openedWithLimit.withLock { $0 } == 0)
     }
 
     @Test
-    func theRouterKeepsTheLimitInsideItsBudget() async {
-        let router = Router(engines: [engine(memoryLimit: 1_000)], memoryBudget: 500)
+    func theRouterChargesTheLimitAndRefusesOneBelowTheWeights() async {
+        let router = Router(engines: [engine], memoryBudget: 500)
 
         await #expect(throws: RouterError.insufficientMemory(needed: 1_000, available: 500)) {
-            try await router.open(model)
+            try await router.open(model, memoryLimit: 1_000)
+        }
+        await #expect(
+            throws: RouterError.memoryLimitBelowLoadBytes(model: "fake", memoryLimit: 99, loadBytes: 100)
+        ) {
+            try await router.open(model, memoryLimit: 99)
         }
     }
 }
@@ -259,14 +252,17 @@ struct MLXServeLiveTests {
     @Test(.timeLimit(.minutes(10)))
     func aModelWithAMemoryLimitGeneratesWithinIt() async throws {
         let model = try model
-        // The weights, mlx-serve's reserve for the system, which it keeps
-        // inside the limit (at most 8 GiB), and 2 GiB for requests.
-        let limit = try await engine.loadBytes(model) + (10 << 30)
-        let limited = try MLXServeEngine(
-            libraryURL: URL(fileURLWithPath: try #require(LiveMLXServe.library)), memoryLimit: limit)
-        let router = Router(engines: [limited], memoryBudget: limit)
-        let loaded = try await router.open(model)
-        #expect(await router.status().first?.loadBytes == limit)
+        let engine = try engine
+        // The weights, the load's own room for warmup and a first KV cache
+        // (an eighth of the weights plus 1 GiB), and the rest for requests.
+        // Under a limit mlx-serve keeps no reserve of its own for the system.
+        let weights = try await engine.loadBytes(model)
+        let limit = weights + (4 << 30)
+        let router = Router(engines: [engine], memoryBudget: limit)
+        let loaded = try await router.open(model, memoryLimit: limit)
+        let status = await router.status().first
+        #expect(status?.loadBytes == weights)
+        #expect(status?.memoryLimit == limit)
 
         let prompt = try await loaded.tokenize(Self.prompt)
         let (tokens, _) = try await run(loaded, EngineRequest(promptTokens: prompt, maxTokens: 8, temperature: 0))

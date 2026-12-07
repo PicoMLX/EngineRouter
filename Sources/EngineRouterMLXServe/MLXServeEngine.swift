@@ -16,56 +16,47 @@ public struct MLXServeEngine: InferenceEngine {
     /// admission, so nothing else is open beside it.
     public let isExclusive = true
 
-    /// The most an open model may hold, in bytes; `nil` when the engine plans
-    /// against the whole machine.
-    public let memoryLimit: Int?
+    /// A model can open with a memory limit: the most it may hold, in bytes,
+    /// counting its weights, every request's KV cache, the prompt prefixes it
+    /// keeps and its copy of MLX's buffer pool. The engine sizes the context,
+    /// admits requests and wires memory within it. Without one the engine
+    /// plans as if the machine were its own, which suits a process that uses
+    /// the GPU for nothing else.
+    public let acceptsMemoryLimit = true
 
     private let library: MLXServeLibrary
 
     public var buildInfo: EngineBuildInfo? { library.buildInfo }
 
-    /// - Parameters:
-    ///   - libraryURL: The `libPicoMlxServe.dylib` to load. Its `mlx.metallib` sits beside it.
-    ///   - memoryLimit: The most an open model may hold, in bytes: its
-    ///     weights, every request's KV cache, the prompt prefixes it keeps and
-    ///     its copy of MLX's buffer pool. The engine sizes the context, admits
-    ///     requests and wires memory within it, and the router charges all of
-    ///     it. Without one, or with 0 or less, the engine plans as if the
-    ///     machine were its own, which suits a process that uses the GPU for
-    ///     nothing else.
-    public init(libraryURL: URL, memoryLimit: Int? = nil) throws {
-        self.init(library: try MLXServeLibrary(url: libraryURL), memoryLimit: memoryLimit)
+    /// - Parameter libraryURL: The `libPicoMlxServe.dylib` to load. Its `mlx.metallib` sits beside it.
+    public init(libraryURL: URL) throws {
+        self.init(library: try MLXServeLibrary(url: libraryURL))
     }
 
     /// An engine over `library`, for tests that have no library file.
-    init(library: MLXServeLibrary, memoryLimit: Int?) {
+    init(library: MLXServeLibrary) {
         self.library = library
-        self.memoryLimit = memoryLimit.flatMap { $0 > 0 ? $0 : nil }
     }
 
     public func canServe(_ model: EngineModel) async -> Bool {
         model.directory.path.withCString { library.canServe($0) } == 1
     }
 
-    /// The memory limit when there is one, since the model can grow to it;
-    /// otherwise the weights.
     public func loadBytes(_ model: EngineModel) async throws -> Int {
         let bytes = model.directory.path.withCString { library.loadBytes($0) }
         guard bytes > 0 else {
             throw MLXServeError.model("\(model.directory.lastPathComponent) holds no model mlx-serve runs.")
         }
-        guard let memoryLimit else { return Int(bytes) }
-        guard bytes <= memoryLimit else {
-            throw MLXServeError.model(
-                "\(model.directory.lastPathComponent) needs \(bytes) bytes, more than the memory limit of "
-                    + "\(memoryLimit).")
-        }
-        return memoryLimit
+        return Int(bytes)
     }
 
     public func open(_ model: EngineModel) async throws -> any LoadedModel {
+        try await open(model, memoryLimit: nil)
+    }
+
+    public func open(_ model: EngineModel, memoryLimit: Int?) async throws -> any LoadedModel {
         let directory = model.directory.path
-        let limit = Int64(memoryLimit ?? 0)
+        let limit = Int64(max(0, memoryLimit ?? 0))
         let handle = try await library.onQueue { [library] in
             var message = [CChar](repeating: 0, count: 512)
             guard let pointer = directory.withCString({ library.open($0, limit, &message, Int32(message.count)) })
