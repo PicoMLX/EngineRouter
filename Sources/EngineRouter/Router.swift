@@ -46,6 +46,14 @@ public actor Router {
         self.memoryBudget = memoryBudget
     }
 
+    /// The names of the engines models open on, in the order they were
+    /// registered, each once, available before any models open. An engine
+    /// that reports nothing about its build or what it runs is listed too.
+    public nonisolated var engineNames: [String] {
+        var seen = Set<String>()
+        return engines.map(\.name).filter { seen.insert($0).inserted }
+    }
+
     /// Known build information by engine name, available before any models open.
     /// When a name is registered more than once, the first registration supplies it.
     public nonisolated func engineBuildInfos() -> [String: EngineBuildInfo] {
