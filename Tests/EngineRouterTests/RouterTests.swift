@@ -22,38 +22,107 @@ struct RouterTests {
         #expect(router.engineBuildInfos() == ["a": first, "b": second])
     }
 
+    /// The router doesn't choose an engine, and doesn't ask the named one
+    /// whether it can serve the model: whether it can open it is the engine's
+    /// to say. Engine "a" would serve "a-small"; it opens on "b" anyway. A
+    /// name registered twice uses its first registration.
     @Test
-    func aModelGoesToTheFirstEngineThatCanServeIt() async throws {
+    func aModelOpensOnTheEngineItNames() async throws {
+        let first = StubEngine(name: "a")
         let router = Router(
-            engines: [StubEngine(name: "a"), StubEngine(name: "b"), StubEngine(name: "b", loadBytes: 1)],
+            engines: [first, StubEngine(name: "b"), StubEngine(name: "b", loadBytes: 1)],
             memoryBudget: 1000)
 
-        _ = try await router.open(model("b-small"))
+        _ = try await router.open(model("a-small"), on: "b")
 
+        #expect(first.log.openedWithLimit.isEmpty)
         #expect(await router.status() == [
             ModelStatus(
-                model: "b-small", engine: "b", loadBytes: 100,
+                model: "a-small", engine: "b", loadBytes: 100,
                 memory: EngineMemory(active: 100, cache: 10, peak: 100))
         ])
     }
 
     @Test
-    func aModelNoEngineServesIsRefused() async {
+    func anEngineThatIsntRegisteredIsRefused() async {
         let router = Router(engines: [StubEngine(name: "a")], memoryBudget: 1000)
 
-        await #expect(throws: RouterError.noEngine(model: "z-model")) {
-            try await router.open(model("z-model"))
+        await #expect(throws: RouterError.unknownEngine("z")) {
+            try await router.open(model("a-model"), on: "z")
         }
+        #expect(await router.status().isEmpty)
+    }
+
+    /// A model the named engine can't open isn't handed to another engine
+    /// that could.
+    @Test
+    func anEngineThatCantOpenTheModelFailsAndNoOtherIsTried() async {
+        let other = StubEngine(name: "a")
+        let router = Router(
+            engines: [StubEngine(name: "broken", failsToOpen: true), other], memoryBudget: 1000)
+
+        await #expect(throws: StubError.cannotOpen) { try await router.open(model("a-one"), on: "broken") }
+
+        #expect(other.log.openedWithLimit.isEmpty)
+        #expect(await router.status().isEmpty)
+    }
+
+    /// Moving a model to another engine: a request running on the first
+    /// finishes there while the model opens on the second. The budget is
+    /// charged for both, and closing one leaves the other open.
+    @Test(.timeLimit(.minutes(1)))
+    func aModelMovesToAnotherEngineWhileARequestRunsOnTheFirst() async throws {
+        let first = StubEngine(name: "a", tokens: [7, 8, 9])
+        let second = StubEngine(name: "b", tokens: [4, 5])
+        let router = Router(engines: [first, second], memoryBudget: 250)
+        let old = try await router.open(model("shared"), on: "a")
+        var running = old.generate(EngineRequest(promptTokens: [1], maxTokens: 3)).makeAsyncIterator()
+        let firstToken = try await running.next()
+        #expect(firstToken == .tokens([7]))
+
+        let new = try await router.open(model("shared"), on: "b")
+        // Both are charged: 50 of 250 are left.
+        await #expect(throws: RouterError.insufficientMemory(needed: 100, available: 50)) {
+            try await router.open(model("a-other"), on: "a")
+        }
+        var moved: [EngineEvent] = []
+        for try await event in new.generate(EngineRequest(promptTokens: [1], maxTokens: 2)) { moved.append(event) }
+        #expect(Array(moved.prefix(2)) == [.tokens([4]), .tokens([5])])
+        let rest = [try await running.next(), try await running.next()]
+        #expect(rest == [.tokens([8]), .tokens([9])])
+
+        await router.close("shared", on: "a")
+        #expect(first.log.closed == ["shared"])
+        #expect(second.log.closed.isEmpty)
+        #expect(await router.status().map(\.engine) == ["b"])
+    }
+
+    /// An exclusive engine needs the memory to itself, the same model on
+    /// another engine included: the caller closes it there first.
+    @Test
+    func aModelMovesToAnExclusiveEngineOnlyOnceItHasClosedElsewhere() async throws {
+        let router = Router(
+            engines: [StubEngine(name: "a"), StubEngine(name: "solo", isExclusive: true)],
+            memoryBudget: 1000)
+        _ = try await router.open(model("shared"), on: "a")
+
+        await #expect(throws: RouterError.exclusiveConflict(openModels: ["shared"])) {
+            try await router.open(model("shared"), on: "solo")
+        }
+
+        await router.close("shared", on: "a")
+        _ = try await router.open(model("shared"), on: "solo")
+        #expect(await router.status().map(\.engine) == ["solo"])
     }
 
     @Test
     func openingAnOpenModelChargesTheBudgetOnce() async throws {
         let router = Router(engines: [StubEngine(name: "a")], memoryBudget: 250)
 
-        _ = try await router.open(model("a-one"))
-        _ = try await router.open(model("a-one"))
+        _ = try await router.open(model("a-one"), on: "a")
+        _ = try await router.open(model("a-one"), on: "a")
         // 250 holds two models of 100 bytes, so this fits only if "a-one" was charged once.
-        _ = try await router.open(model("a-two"))
+        _ = try await router.open(model("a-two"), on: "a")
 
         #expect(await router.status().map(\.model) == ["a-one", "a-two"])
     }
@@ -63,7 +132,7 @@ struct RouterTests {
         let engine = StubEngine(name: "a", acceptsMemoryLimit: true)
         let router = Router(engines: [engine], memoryBudget: 1000)
 
-        _ = try await router.open(model("a-one"), memoryLimit: 400)
+        _ = try await router.open(model("a-one"), on: "a", memoryLimit: 400)
 
         #expect(engine.log.openedWithLimit == ["a-one": 400])
         #expect(await router.status() == [
@@ -73,7 +142,7 @@ struct RouterTests {
         ])
         // The budget has 600 left, not the 900 the weights would leave.
         await #expect(throws: RouterError.insufficientMemory(needed: 700, available: 600)) {
-            try await router.open(model("a-two"), memoryLimit: 700)
+            try await router.open(model("a-two"), on: "a", memoryLimit: 700)
         }
     }
 
@@ -82,9 +151,9 @@ struct RouterTests {
         let engine = StubEngine(name: "a")
         let router = Router(engines: [engine], memoryBudget: 1000)
 
-        _ = try await router.open(model("a-one"), memoryLimit: 400)
+        _ = try await router.open(model("a-one"), on: "a", memoryLimit: 400)
         // Charged its 100 bytes, so 900 are left.
-        _ = try await router.open(model("a-two"), memoryLimit: 900)
+        _ = try await router.open(model("a-two"), on: "a", memoryLimit: 900)
 
         let openedWithoutLimits: [String: Int?] = ["a-one": nil, "a-two": nil]
         #expect(engine.log.openedWithLimit == openedWithoutLimits)
@@ -99,7 +168,7 @@ struct RouterTests {
         await #expect(
             throws: RouterError.memoryLimitBelowMinimum(model: "a-one", memoryLimit: 99, minimum: 100)
         ) {
-            try await router.open(model("a-one"), memoryLimit: 99)
+            try await router.open(model("a-one"), on: "a", memoryLimit: 99)
         }
         #expect(engine.log.openedWithLimit.isEmpty)
         #expect(await router.status().isEmpty)
@@ -114,11 +183,11 @@ struct RouterTests {
         await #expect(
             throws: RouterError.memoryLimitBelowMinimum(model: "a-one", memoryLimit: 299, minimum: 300)
         ) {
-            try await router.open(model("a-one"), memoryLimit: 299)
+            try await router.open(model("a-one"), on: "a", memoryLimit: 299)
         }
         #expect(engine.log.openedWithLimit.isEmpty)
 
-        _ = try await router.open(model("a-one"), memoryLimit: 300)
+        _ = try await router.open(model("a-one"), on: "a", memoryLimit: 300)
         #expect(await router.status().map(\.memoryLimit) == [300])
     }
 
@@ -128,7 +197,7 @@ struct RouterTests {
 
         let opened = await withTaskGroup(of: Bool.self) { group in
             for index in 0..<8 {
-                group.addTask { (try? await router.open(self.model("a-\(index)"))) != nil }
+                group.addTask { (try? await router.open(self.model("a-\(index)"), on: "a")) != nil }
             }
             return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
         }
@@ -141,14 +210,14 @@ struct RouterTests {
     func aModelThatDoesNotFitIsRefusedUntilAnotherCloses() async throws {
         let engine = StubEngine(name: "a")
         let router = Router(engines: [engine], memoryBudget: 150)
-        _ = try await router.open(model("a-one"))
+        _ = try await router.open(model("a-one"), on: "a")
 
         await #expect(throws: RouterError.insufficientMemory(needed: 100, available: 50)) {
-            try await router.open(model("a-two"))
+            try await router.open(model("a-two"), on: "a")
         }
 
-        await router.close("a-one")
-        _ = try await router.open(model("a-two"))
+        await router.close("a-one", on: "a")
+        _ = try await router.open(model("a-two"), on: "a")
         #expect(engine.log.closed == ["a-one"])
         #expect(await router.status().map(\.model) == ["a-two"])
     }
@@ -157,17 +226,17 @@ struct RouterTests {
     func aClosingModelKeepsItsBytesUntilItHasClosed() async throws {
         let engine = StubEngine(name: "a", closeGate: StubEngine.Gate())
         let router = Router(engines: [engine], memoryBudget: 150)
-        _ = try await router.open(model("a-one"))
-        let closing = Task { await router.close("a-one") }
+        _ = try await router.open(model("a-one"), on: "a")
+        let closing = Task { await router.close("a-one", on: "a") }
         await engine.log.waitForCloseStart()
 
         await #expect(throws: RouterError.insufficientMemory(needed: 100, available: 50)) {
-            try await router.open(model("a-two"))
+            try await router.open(model("a-two"), on: "a")
         }
 
         engine.closeGate?.open()
         await closing.value
-        _ = try await router.open(model("a-two"))
+        _ = try await router.open(model("a-two"), on: "a")
         #expect(await router.status().map(\.model) == ["a-two"])
     }
 
@@ -175,30 +244,30 @@ struct RouterTests {
     func aClosingExclusiveModelStillKeepsOthersOut() async throws {
         let solo = StubEngine(name: "solo", isExclusive: true, closeGate: StubEngine.Gate())
         let router = Router(engines: [StubEngine(name: "a"), solo], memoryBudget: 1000)
-        _ = try await router.open(model("solo-one"))
-        let closing = Task { await router.close("solo-one") }
+        _ = try await router.open(model("solo-one"), on: "solo")
+        let closing = Task { await router.close("solo-one", on: "solo") }
         await solo.log.waitForCloseStart()
 
         await #expect(throws: RouterError.exclusiveConflict(openModels: ["solo-one"])) {
-            try await router.open(model("a-one"))
+            try await router.open(model("a-one"), on: "a")
         }
 
         solo.closeGate?.open()
         await closing.value
-        _ = try await router.open(model("a-one"))
+        _ = try await router.open(model("a-one"), on: "a")
     }
 
     @Test(.timeLimit(.minutes(1)))
     func reopeningAClosingModelWaitsForTheCloseThenOpensAfresh() async throws {
         let engine = StubEngine(name: "a", closeGate: StubEngine.Gate())
         let router = Router(engines: [engine], memoryBudget: 100)
-        _ = try await router.open(model("a-one"))
-        let closing = Task { await router.close("a-one") }
+        _ = try await router.open(model("a-one"), on: "a")
+        let closing = Task { await router.close("a-one", on: "a") }
         await engine.log.waitForCloseStart()
 
         let reopened = Mutex(false)
         let reopening = Task {
-            _ = try await router.open(self.model("a-one"))
+            _ = try await router.open(self.model("a-one"), on: "a")
             reopened.withLock { $0 = true }
         }
         // The reopen cannot finish while the close is held.
@@ -222,9 +291,9 @@ struct RouterTests {
             engines: [StubEngine(name: "broken", failsToOpen: true), StubEngine(name: "a")],
             memoryBudget: 100)
 
-        await #expect(throws: StubError.cannotOpen) { try await router.open(model("broken-one")) }
+        await #expect(throws: StubError.cannotOpen) { try await router.open(model("broken-one"), on: "broken") }
 
-        _ = try await router.open(model("a-one"))
+        _ = try await router.open(model("a-one"), on: "a")
         #expect(await router.status().map(\.model) == ["a-one"])
     }
 
@@ -233,14 +302,14 @@ struct RouterTests {
         let router = Router(
             engines: [StubEngine(name: "a"), StubEngine(name: "solo", isExclusive: true)],
             memoryBudget: 1000)
-        _ = try await router.open(model("a-one"))
+        _ = try await router.open(model("a-one"), on: "a")
 
         await #expect(throws: RouterError.exclusiveConflict(openModels: ["a-one"])) {
-            try await router.open(model("solo-one"))
+            try await router.open(model("solo-one"), on: "solo")
         }
 
-        await router.close("a-one")
-        _ = try await router.open(model("solo-one"))
+        await router.close("a-one", on: "a")
+        _ = try await router.open(model("solo-one"), on: "solo")
         #expect(await router.status().map(\.engine) == ["solo"])
     }
 
@@ -249,10 +318,10 @@ struct RouterTests {
         let router = Router(
             engines: [StubEngine(name: "a"), StubEngine(name: "solo", isExclusive: true)],
             memoryBudget: 1000)
-        _ = try await router.open(model("solo-one"))
+        _ = try await router.open(model("solo-one"), on: "solo")
 
         await #expect(throws: RouterError.exclusiveConflict(openModels: ["solo-one"])) {
-            try await router.open(model("a-one"))
+            try await router.open(model("a-one"), on: "a")
         }
     }
 
@@ -260,7 +329,7 @@ struct RouterTests {
     func trimStopsOnceEnoughIsFreed() async throws {
         let engine = StubEngine(name: "a")
         let router = Router(engines: [engine], memoryBudget: 1000)
-        for id in ["a-one", "a-two", "a-three"] { _ = try await router.open(model(id)) }
+        for id in ["a-one", "a-two", "a-three"] { _ = try await router.open(model(id), on: "a") }
 
         // Each stub model can free 10 bytes.
         #expect(await router.trim(toFree: 15) == 15)
@@ -271,7 +340,7 @@ struct RouterTests {
     @Test
     func aRequestStreamsItsTokensThenItsCompletion() async throws {
         let router = Router(engines: [StubEngine(name: "a", tokens: [7, 8, 9])], memoryBudget: 1000)
-        let loaded = try await router.open(model("a-one"))
+        let loaded = try await router.open(model("a-one"), on: "a")
         let prompt = try await loaded.tokenize("hi")
 
         var events: [EngineEvent] = []
@@ -291,7 +360,7 @@ struct RouterTests {
     func cancellingTheConsumerCancelsTheRequest() async throws {
         let engine = StubEngine(name: "a", stallsAfterFirstToken: true)
         let router = Router(engines: [engine], memoryBudget: 1000)
-        let loaded = try await router.open(model("a-one"))
+        let loaded = try await router.open(model("a-one"), on: "a")
 
         let consumer = Task {
             var received = 0

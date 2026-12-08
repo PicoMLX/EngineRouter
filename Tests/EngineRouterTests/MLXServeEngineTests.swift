@@ -61,14 +61,14 @@ struct MLXServeMemoryLimitTests {
         let router = Router(engines: [engine], memoryBudget: 500)
 
         await #expect(throws: RouterError.insufficientMemory(needed: 1_000, available: 500)) {
-            try await router.open(model, memoryLimit: 1_000)
+            try await router.open(model, on: "mlx-serve", memoryLimit: 1_000)
         }
         // Above the weights, but below what mlx-serve needs to load them.
         Self.openedWithLimit.withLock { $0 = nil }
         await #expect(
             throws: RouterError.memoryLimitBelowMinimum(model: "fake", memoryLimit: 149, minimum: 150)
         ) {
-            try await router.open(model, memoryLimit: 149)
+            try await router.open(model, on: "mlx-serve", memoryLimit: 149)
         }
         #expect(Self.openedWithLimit.withLock { $0 } == nil)
     }
@@ -228,7 +228,7 @@ struct MLXServeLiveTests {
     @Test(.timeLimit(.minutes(10)))
     func theRouterGeneratesThroughMLXServe() async throws {
         let router = Router(engines: [try engine], memoryBudget: Int(ProcessInfo.processInfo.physicalMemory))
-        let loaded = try await router.open(try model)
+        let loaded = try await router.open(try model, on: "mlx-serve")
         #expect(await router.status().first?.engine == "mlx-serve")
 
         // A special token written in the text becomes one ID.
@@ -266,7 +266,7 @@ struct MLXServeLiveTests {
         // Dropping kept prompt prefixes frees memory.
         #expect(await loaded.trim(toFree: 1) >= 0)
 
-        await router.close("mlx-serve-live")
+        await router.close("mlx-serve-live", on: "mlx-serve")
         #expect(await router.status().isEmpty)
         await #expect(throws: MLXServeError.closed) { try await loaded.tokenize("x") }
     }
@@ -281,7 +281,7 @@ struct MLXServeLiveTests {
         let weights = try await engine.loadBytes(model)
         let limit = weights + (4 << 30)
         let router = Router(engines: [engine], memoryBudget: limit)
-        let loaded = try await router.open(model, memoryLimit: limit)
+        let loaded = try await router.open(model, on: "mlx-serve", memoryLimit: limit)
         let status = await router.status().first
         #expect(status?.loadBytes == weights)
         #expect(status?.memoryLimit == limit)
@@ -293,7 +293,7 @@ struct MLXServeLiveTests {
         print("mlx-serve held \(memory.active + memory.cache) of its \(limit) byte limit")
         #expect(memory.active + memory.cache <= limit)
 
-        await router.close(model.id)
+        await router.close(model.id, on: "mlx-serve")
     }
 
     /// Holds for any model: one whose reply stops within the limit shows the stop token.

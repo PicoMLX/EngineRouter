@@ -1,10 +1,21 @@
-/// Routes each model to the first engine that can serve it and keeps every
-/// open model inside one memory budget.
+/// Opens each model on the engine its caller names and keeps every open model
+/// inside one memory budget.
 ///
-/// The router never closes a model on its own. When a model does not fit, or
-/// an exclusive engine needs the memory to itself, `open` throws and the
-/// caller decides what to close.
+/// The router never picks an engine: the same model can be open on two
+/// engines at once, each its own entry, so a caller can move a model to
+/// another engine while requests still run on the first. It never closes a
+/// model on its own either. When a model does not fit, or an exclusive engine
+/// needs the memory to itself, `open` throws and the caller decides what to
+/// close.
 public actor Router {
+    /// A model open on one engine.
+    private struct Key: Hashable, Comparable {
+        let model: String
+        let engine: String
+
+        static func < (lhs: Key, rhs: Key) -> Bool { (lhs.model, lhs.engine) < (rhs.model, rhs.engine) }
+    }
+
     private struct Entry {
         let engine: String
         let isExclusive: Bool
@@ -24,11 +35,11 @@ public actor Router {
 
     private let engines: [any InferenceEngine]
     private let memoryBudget: Int
-    private var entries: [String: Entry] = [:]
+    private var entries: [Key: Entry] = [:]
 
     /// - Parameters:
-    ///   - engines: In priority order. A model goes to the first one whose
-    ///     `canServe` returns true.
+    ///   - engines: The engines models open on, by `name`. When a name is
+    ///     registered more than once, the first registration is used.
     ///   - memoryBudget: The bytes all open models may hold together.
     public init(engines: [any InferenceEngine], memoryBudget: Int) {
         self.engines = engines
@@ -42,8 +53,11 @@ public actor Router {
             .compactMapValues { $0 }
     }
 
-    /// Opens `model`, or returns it when it is already open or opening. A
-    /// model that is closing finishes closing first and then opens afresh.
+    /// Opens `model` on the engine registered as `engine`, or returns it when
+    /// it is already open or opening there. A model that is closing there
+    /// finishes closing first and then opens afresh. The router doesn't ask
+    /// the engine's `canServe`, and it never tries another engine: an engine
+    /// that can't run the model fails with its own error.
     ///
     /// With a `memoryLimit`, an engine that `acceptsMemoryLimit` holds the
     /// model to it: its weights and everything it allocates for requests. The
@@ -52,15 +66,13 @@ public actor Router {
     /// anything loads. An engine that takes no
     /// limit opens the model without one. A model that is already open keeps
     /// the limit it opened with.
-    public func open(_ model: EngineModel, memoryLimit: Int? = nil) async throws -> any LoadedModel {
-        if let loaded = try await existing(model.id) { return loaded }
+    public func open(_ model: EngineModel, on engine: String, memoryLimit: Int? = nil) async throws -> any LoadedModel {
+        let key = Key(model: model.id, engine: engine)
+        if let loaded = try await existing(key) { return loaded }
 
-        var serving: (any InferenceEngine)?
-        for engine in engines where await engine.canServe(model) {
-            serving = engine
-            break
+        guard let engine = engines.first(where: { $0.name == engine }) else {
+            throw RouterError.unknownEngine(engine)
         }
-        guard let engine = serving else { throw RouterError.noEngine(model: model.id) }
         let bytes = try await engine.loadBytes(model)
         let limit = engine.acceptsMemoryLimit ? memoryLimit.flatMap { $0 > 0 ? $0 : nil } : nil
         if let limit {
@@ -71,62 +83,65 @@ public actor Router {
         }
 
         // Another caller may have opened this model during the awaits above.
-        if let loaded = try await existing(model.id) { return loaded }
+        if let loaded = try await existing(key) { return loaded }
         try admit(engine, bytes: limit ?? bytes)
 
         // No suspension between `admit` and this insert, so two openers cannot
         // both take the same free budget.
         let opening = Task { try await engine.open(model, memoryLimit: limit) }
-        entries[model.id] = Entry(
+        entries[key] = Entry(
             engine: engine.name, isExclusive: engine.isExclusive, loadBytes: bytes, memoryLimit: limit,
             opening: opening)
         do {
             let loaded = try await opening.value
-            if entries[model.id]?.opening == opening { entries[model.id]?.model = loaded }
+            if entries[key]?.opening == opening { entries[key]?.model = loaded }
             return loaded
         } catch {
-            if entries[model.id]?.opening == opening { entries[model.id] = nil }
+            if entries[key]?.opening == opening { entries[key] = nil }
             throw error
         }
     }
 
-    /// Closes the model, then returns its bytes to the budget. Does nothing
-    /// for a model that is not open.
-    public func close(_ modelID: String) async {
-        guard let entry = entries[modelID] else { return }
+    /// Closes the model on `engine`, then returns its bytes to the budget.
+    /// The same model on another engine stays open. Does nothing for a model
+    /// that is not open there.
+    public func close(_ modelID: String, on engine: String) async {
+        let key = Key(model: modelID, engine: engine)
+        guard let entry = entries[key] else { return }
         let closing: Task<Void, Never>
         if let running = entry.closing {
             closing = running
         } else {
             closing = Task { if let model = try? await entry.opening.value { await model.close() } }
-            entries[modelID]?.closing = closing
+            entries[key]?.closing = closing
         }
         await closing.value
-        finishClosing(modelID, closing)
+        finishClosing(key, closing)
     }
 
-    /// The model under `id` when it is open or opening, after waiting out a
-    /// close in progress; `nil` once nothing holds the ID.
-    private func existing(_ id: String) async throws -> (any LoadedModel)? {
-        while let entry = entries[id] {
+    /// The model under `key` when it is open or opening, after waiting out a
+    /// close in progress; `nil` once nothing holds the key.
+    private func existing(_ key: Key) async throws -> (any LoadedModel)? {
+        while let entry = entries[key] {
             guard let closing = entry.closing else { return try await entry.opening.value }
             await closing.value
             // Whoever resumes first removes the entry, so this loop ends.
-            finishClosing(id, closing)
+            finishClosing(key, closing)
         }
         return nil
     }
 
-    private func finishClosing(_ id: String, _ closing: Task<Void, Never>) {
-        if entries[id]?.closing == closing { entries[id] = nil }
+    private func finishClosing(_ key: Key, _ closing: Task<Void, Never>) {
+        if entries[key]?.closing == closing { entries[key] = nil }
     }
 
-    /// Every model that holds budget, sorted by ID: open, opening or closing.
+    /// Every model that holds budget, sorted by ID and then engine: open,
+    /// opening or closing.
     public func status() async -> [ModelStatus] {
         var result: [ModelStatus] = []
-        for (id, entry) in entries.sorted(by: { $0.key < $1.key }) {
+        for (key, entry) in entries.sorted(by: { $0.key < $1.key }) {
             result.append(ModelStatus(
-                model: id, engine: entry.engine, loadBytes: entry.loadBytes, memoryLimit: entry.memoryLimit,
+                model: key.model, engine: entry.engine, loadBytes: entry.loadBytes, memoryLimit: entry.memoryLimit,
                 memory: await entry.model?.memory()))
         }
         return result
@@ -145,7 +160,7 @@ public actor Router {
 
     private func admit(_ engine: any InferenceEngine, bytes: Int) throws {
         if !entries.isEmpty, engine.isExclusive || entries.values.contains(where: \.isExclusive) {
-            throw RouterError.exclusiveConflict(openModels: entries.keys.sorted())
+            throw RouterError.exclusiveConflict(openModels: entries.keys.sorted().map(\.model))
         }
         let available = memoryBudget - entries.values.reduce(0) { $0 + $1.chargedBytes }
         guard bytes <= available else {
@@ -176,8 +191,8 @@ public struct ModelStatus: Sendable, Equatable {
 }
 
 public enum RouterError: Error, Equatable, CustomStringConvertible {
-    /// No registered engine can serve the model.
-    case noEngine(model: String)
+    /// No engine is registered under the name the open gave.
+    case unknownEngine(String)
     /// The model's charge exceeds what the budget has left.
     case insufficientMemory(needed: Int, available: Int)
     /// The model was opened with a memory limit smaller than the engine's
@@ -188,8 +203,8 @@ public enum RouterError: Error, Equatable, CustomStringConvertible {
 
     public var description: String {
         switch self {
-        case .noEngine(let model):
-            "No engine can serve \(model)."
+        case .unknownEngine(let engine):
+            "No engine is registered as \(engine)."
         case .insufficientMemory(let needed, let available):
             "The model needs \(needed) bytes and the memory budget has \(available) left."
         case .memoryLimitBelowMinimum(let model, let memoryLimit, let minimum):
