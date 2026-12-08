@@ -71,6 +71,35 @@ public func engineContractViolations(
         let second = try await events(of: loaded.generate(limited))
         check(tokenIDs(second) == generated, "Two temperature-0 requests differ.")
 
+        // A reply stops on the tokens its request names, and on no others.
+        let natural = try await events(of: loaded.generate(
+            EngineRequest(promptTokens: tokens, maxTokens: 64, temperature: 0)))
+        let naturalTokens = tokenIDs(natural)
+        let naturalStop = completion(of: natural)?.stopToken
+        if loaded.acceptsStopTokens {
+            if let first = naturalTokens.first {
+                let stopped = try await events(of: loaded.generate(
+                    EngineRequest(promptTokens: tokens, maxTokens: 64, temperature: 0, stopTokens: [first])))
+                check(
+                    tokenIDs(stopped).isEmpty && completion(of: stopped)?.stopToken == first,
+                    "A request that stops on its first token, \(first), does not stop on it.")
+            }
+            if let naturalStop {
+                let limit = naturalTokens.count + 2
+                let unstopped = try await events(of: loaded.generate(
+                    EngineRequest(promptTokens: tokens, maxTokens: limit, temperature: 0, stopTokens: [])))
+                let unstoppedTokens = tokenIDs(unstopped)
+                check(
+                    completion(of: unstopped)?.reason == .length && unstoppedTokens.count == limit,
+                    "A request with no stop tokens ends before its maxTokens, \(limit).")
+                check(
+                    unstoppedTokens.dropFirst(naturalTokens.count).first == naturalStop,
+                    "A request with no stop tokens does not get \(naturalStop), which ended the reply, as a token.")
+            }
+        } else if let naturalStop, let reported = try await loaded.stopTokens() {
+            check(reported.contains(naturalStop), "The reply stopped on \(naturalStop), which stopTokens() leaves out.")
+        }
+
         // A consumer that goes away cancels its request and leaves the model usable.
         let consumer = Task {
             for try await _ in loaded.generate(EngineRequest(promptTokens: tokens, temperature: 0)) {
@@ -101,6 +130,13 @@ private func events(of stream: AsyncThrowingStream<EngineEvent, any Error>) asyn
     var result: [EngineEvent] = []
     for try await event in stream { result.append(event) }
     return result
+}
+
+private func completion(of events: [EngineEvent]) -> EngineCompletion? {
+    events.compactMap { event -> EngineCompletion? in
+        if case .finished(let completion) = event { return completion }
+        return nil
+    }.last
 }
 
 private func tokenIDs(_ events: [EngineEvent]) -> [Int] {

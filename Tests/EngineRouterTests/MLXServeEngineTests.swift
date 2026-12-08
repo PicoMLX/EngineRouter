@@ -36,7 +36,7 @@ struct MLXServeMemoryLimitTests {
             return nil
         },
         close: { _ in }, tokenize: { _, _, _, _, _ in -1 }, detokenize: { _, _, _, _, _ in -1 },
-        submit: { _, _, _, _, _, _, _, _, _ in 1 }, cancel: { _, _ in }, memory: { _, _ in -1 },
+        submit: { _, _, _, _, _, _, _, _, _, _, _ in 1 }, cancel: { _, _ in }, memory: { _, _ in -1 },
         trim: { _, _ in 0 }))
 
     @Test
@@ -80,6 +80,8 @@ struct MLXServeMemoryLimitTests {
 struct MLXServeModelTests {
     private enum FakeLibrary {
         static let submits = Mutex(0)
+        /// The stop tokens each submission was handed, `nil` for the model's own.
+        static let stops = Mutex<[[Int32]?]>([])
         /// What the fake engine reports: 4 tokens generated, stopped by token 9.
         static let usage: [Int64] = [1, 0, 4, 10, 20, 9]
         static let closeMayFinish = DispatchSemaphore(value: 0)
@@ -108,8 +110,10 @@ struct MLXServeModelTests {
                 return Int32(text.count)
             },
             // Stops at once, or at a limit of 2 runs to it; either way it names token 9.
-            submit: { _, _, _, _, maxTokens, _, _, callback, context in
+            submit: { _, _, _, _, maxTokens, _, _, stops, stopCount, callback, context in
                 FakeLibrary.submits.withLock { $0 += 1 }
+                let handed = stopCount < 0 ? nil : Array(UnsafeBufferPointer(start: stops, count: Int(stopCount)))
+                FakeLibrary.stops.withLock { $0.append(handed) }
                 FakeLibrary.usage.withUnsafeBufferPointer { callback?(context, nil, 0, maxTokens == 2 ? 3 : 0, $0.baseAddress) }
                 return 0
             },
@@ -154,6 +158,18 @@ struct MLXServeModelTests {
 
         #expect(completions.map(\.reason) == [.stop, .length])
         #expect(completions.map(\.stopToken) == [9, nil])
+    }
+
+    @Test
+    func aRequestsStopTokensReachTheLibrary() async throws {
+        let model = model()
+        #expect(model.acceptsStopTokens)
+        FakeLibrary.stops.withLock { $0 = [] }
+        for stops: Set<Int>? in [nil, [], [7, 3]] {
+            for try await _ in model.generate(EngineRequest(promptTokens: [1], stopTokens: stops)) {}
+        }
+
+        #expect(FakeLibrary.stops.withLock { $0 } == [nil, [], [3, 7]])
     }
 
     @Test(.timeLimit(.minutes(1)))

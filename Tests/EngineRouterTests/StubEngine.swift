@@ -3,7 +3,8 @@ import Foundation
 import Synchronization
 
 /// An engine with no model behind it. It serves model IDs that start with its
-/// name and "generates" a fixed token sequence.
+/// name and "generates" a fixed token sequence, then 0, its end-of-sequence
+/// token, over and over.
 struct StubEngine: InferenceEngine {
     let name: String
     var buildInfo: EngineBuildInfo?
@@ -24,6 +25,12 @@ struct StubEngine: InferenceEngine {
     var servesAfterClose = false
     var failsToTokenize = false
     var namesAStopTokenAtTheLimit = false
+    /// Stops on a request's `stopTokens`; otherwise on 0.
+    var acceptsStopTokens = false
+    /// What a model that doesn't accept a request's stop tokens reports.
+    var reportedStopTokens: Set<Int>?
+    /// Says it accepts a request's stop tokens, and stops on 0 anyway.
+    var ignoresStopTokens = false
     let log = Log()
 
     func canServe(_ model: EngineModel) async -> Bool { model.id.hasPrefix(name) }
@@ -136,7 +143,7 @@ final class StubModel: LoadedModel {
             continuation.finish(throwing: StubError.closed)
             return stream
         }
-        let produced = Array(engine.tokens.prefix(engine.ignoresMaxTokens ? .max : request.maxTokens ?? .max))
+        let (produced, stopToken) = reply(to: request)
         let stalls = engine.stallsAfterFirstToken
         let log = engine.log
         let task = Task {
@@ -148,12 +155,11 @@ final class StubModel: LoadedModel {
                     return
                 }
             }
-            let stopped = produced.count == engine.tokens.count
             continuation.yield(.finished(EngineCompletion(
-                reason: stopped ? .stop : .length,
+                reason: stopToken == nil ? .length : .stop,
                 promptTokenCount: request.promptTokens.count, generatedTokenCount: produced.count,
                 promptTime: 0, generationTime: 0,
-                stopToken: stopped || engine.namesAStopTokenAtTheLimit ? 0 : nil)))
+                stopToken: stopToken ?? (engine.namesAStopTokenAtTheLimit ? 0 : nil))))
             continuation.finish()
         }
         continuation.onTermination = { termination in
@@ -163,6 +169,24 @@ final class StubModel: LoadedModel {
             }
         }
         return stream
+    }
+
+    var acceptsStopTokens: Bool { engine.acceptsStopTokens }
+
+    func stopTokens() async throws -> Set<Int>? { engine.reportedStopTokens }
+
+    /// The tokens `request` gets, and the token that stopped them when one did.
+    private func reply(to request: EngineRequest) -> (tokens: [Int], stop: Int?) {
+        let written = engine.tokens + [0]
+        let stops = engine.acceptsStopTokens && !engine.ignoresStopTokens ? request.stopTokens ?? [0] : [0]
+        let limit = min(engine.ignoresMaxTokens ? .max : request.maxTokens ?? .max, 1000)
+        var tokens: [Int] = []
+        while true {
+            let token = written[tokens.count % written.count]
+            if stops.contains(token) { return (tokens, token) }
+            if tokens.count >= limit { return (tokens, nil) }
+            tokens.append(token)
+        }
     }
 
     func memory() async -> EngineMemory {

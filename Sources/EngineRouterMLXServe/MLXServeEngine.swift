@@ -141,6 +141,9 @@ final class MLXServeModel: LoadedModel {
         }
     }
 
+    /// mlx-serve stops a reply on the request's `stopTokens`.
+    let acceptsStopTokens = true
+
     /// A request that sets no `temperature`, or sets 0, picks the most likely
     /// token. Requests to one model run together in the engine's scheduler.
     func generate(_ request: EngineRequest) -> AsyncThrowingStream<EngineEvent, any Error> {
@@ -160,6 +163,9 @@ final class MLXServeModel: LoadedModel {
         let prompt = request.promptTokens.map { Int32(clamping: $0) }
         // 0 leaves the limit to the engine.
         let maxTokens = Int32(clamping: request.maxTokens ?? 0)
+        // A count of -1 leaves the stop tokens to the engine.
+        let stops = (request.stopTokens ?? []).sorted().map { Int32(clamping: $0) }
+        let stopCount = request.stopTokens == nil ? -1 : Int32(stops.count)
         // The library's final callback releases this reference.
         let context = Unmanaged.passRetained(Request(continuation: continuation))
 
@@ -170,7 +176,7 @@ final class MLXServeModel: LoadedModel {
             // A negative value leaves the setting to the engine.
             let refused = library.submit(
                 handle.pointer, id, prompt, Int32(prompt.count), maxTokens, request.temperature ?? -1,
-                request.topP ?? -1,
+                request.topP ?? -1, stops, stopCount,
                 { context, tokens, count, status, usage in
                     let request = Unmanaged<Request>.fromOpaque(context!)
                     if status < 0 {

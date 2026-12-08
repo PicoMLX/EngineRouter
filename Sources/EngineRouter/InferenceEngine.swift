@@ -88,6 +88,15 @@ public protocol LoadedModel: Sendable {
     /// dropping the stream, cancels the request.
     func generate(_ request: EngineRequest) -> AsyncThrowingStream<EngineEvent, any Error>
 
+    /// Whether a reply stops on its request's `stopTokens`, and on no other
+    /// token. The default is `false`.
+    var acceptsStopTokens: Bool { get }
+
+    /// The tokens every reply stops on, for a model that doesn't accept a
+    /// request's `stopTokens`, or `nil` when the engine can't say. The
+    /// default is `nil`.
+    func stopTokens() async throws -> Set<Int>?
+
     func memory() async -> EngineMemory
 
     /// Drops caches to free about `bytes`. Returns the bytes freed.
@@ -98,6 +107,12 @@ public protocol LoadedModel: Sendable {
     func close() async
 }
 
+public extension LoadedModel {
+    var acceptsStopTokens: Bool { false }
+
+    func stopTokens() async throws -> Set<Int>? { nil }
+}
+
 public struct EngineRequest: Sendable, Equatable {
     public var promptTokens: [Int]
     /// The most tokens to generate; `nil` leaves the limit to the engine.
@@ -106,12 +121,22 @@ public struct EngineRequest: Sendable, Equatable {
     public var temperature: Float?
     /// `nil` is the engine's default.
     public var topP: Float?
+    /// The tokens the reply stops on, and no others: the one that stops it
+    /// is the completion's `stopToken`. An empty set runs the reply to
+    /// `maxTokens`. `nil` leaves them to the engine, which stops on the
+    /// model's own end-of-sequence tokens. A model that doesn't
+    /// `acceptsStopTokens` stops on its own `stopTokens()` whatever this says.
+    public var stopTokens: Set<Int>?
 
-    public init(promptTokens: [Int], maxTokens: Int? = nil, temperature: Float? = nil, topP: Float? = nil) {
+    public init(
+        promptTokens: [Int], maxTokens: Int? = nil, temperature: Float? = nil, topP: Float? = nil,
+        stopTokens: Set<Int>? = nil
+    ) {
         self.promptTokens = promptTokens
         self.maxTokens = maxTokens
         self.temperature = temperature
         self.topP = topP
+        self.stopTokens = stopTokens
     }
 }
 
