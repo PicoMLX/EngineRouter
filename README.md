@@ -84,6 +84,16 @@ charges the model's `loadBytes` against the budget. It throws when the model
 does not fit or when an exclusive engine is involved; the router never closes
 a model on its own, so the caller decides what to close.
 
+A model can also open with a `memoryLimit`. An engine that
+`acceptsMemoryLimit` (so far mlx-serve) holds the model to it, weights and
+requests together, and the router charges the limit instead of `loadBytes`.
+A limit below the engine's `minimumMemoryLimit` for the model is refused
+before anything loads: the weights and the room the engine needs to load
+them, which for mlx-serve is an eighth of the weights, at most 6 GiB, and
+1 GiB more. Other engines' minimum is `loadBytes`. `status()`
+reports each model's limit beside its `loadBytes`. An engine that takes no
+limit opens the model without one.
+
 ## Engines
 
 | Engine | How it is sourced | Licence | State |
@@ -261,9 +271,18 @@ let router = Router(
   symbol hidden, so it runs in a process that also uses Swift MLX. Each copy
   keeps its own memory accounting.
 - It opens one model per process and does its own memory admission, so the
-  engine is exclusive. While a model is open, its copy of MLX has a wired
-  limit of the machine's recommended working set and a buffer cache limit of
-  8 GB.
+  engine is exclusive. Without a memory limit it plans as if the Mac were its
+  own: it sizes the context against the GPU's recommended working set, and
+  admits each request and wires memory against the RAM free at that moment.
+  Its buffer pool is capped at a sixteenth of RAM, between 2 and 8 GB.
+- In a process that also runs other GPU work, Swift MLX included, open the
+  model with a `memoryLimit`. The context, request admission, wired memory
+  and buffer pool then stay within it. Under a limit mlx-serve keeps no
+  reserve of its own for the system, as the app that grants the limit keeps
+  that headroom. The limit covers the weights, the load's room for warmup
+  and a first KV cache (an eighth of the weights, at most 6 GB, plus 1 GB),
+  and what requests may use; mlx-serve refuses to open a model whose limit
+  can't hold the first two.
 - Only the MLX engine is in the library: no llama.cpp, ds4, Neural Engine,
   images or outside plugins. The chat template is not loaded, as the app
   renders prompts.

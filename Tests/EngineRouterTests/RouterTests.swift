@@ -59,6 +59,70 @@ struct RouterTests {
     }
 
     @Test
+    func aModelOpenedWithALimitIsChargedItAndReportsItApartFromItsLoadBytes() async throws {
+        let engine = StubEngine(name: "a", acceptsMemoryLimit: true)
+        let router = Router(engines: [engine], memoryBudget: 1000)
+
+        _ = try await router.open(model("a-one"), memoryLimit: 400)
+
+        #expect(engine.log.openedWithLimit == ["a-one": 400])
+        #expect(await router.status() == [
+            ModelStatus(
+                model: "a-one", engine: "a", loadBytes: 100, memoryLimit: 400,
+                memory: EngineMemory(active: 100, cache: 10, peak: 100))
+        ])
+        // The budget has 600 left, not the 900 the weights would leave.
+        await #expect(throws: RouterError.insufficientMemory(needed: 700, available: 600)) {
+            try await router.open(model("a-two"), memoryLimit: 700)
+        }
+    }
+
+    @Test
+    func anEngineThatTakesNoLimitOpensTheModelWithoutOne() async throws {
+        let engine = StubEngine(name: "a")
+        let router = Router(engines: [engine], memoryBudget: 1000)
+
+        _ = try await router.open(model("a-one"), memoryLimit: 400)
+        // Charged its 100 bytes, so 900 are left.
+        _ = try await router.open(model("a-two"), memoryLimit: 900)
+
+        let openedWithoutLimits: [String: Int?] = ["a-one": nil, "a-two": nil]
+        #expect(engine.log.openedWithLimit == openedWithoutLimits)
+        #expect(await router.status().map(\.memoryLimit) == [nil, nil])
+    }
+
+    @Test
+    func aLimitBelowTheLoadBytesIsRefusedBeforeTheModelOpens() async {
+        let engine = StubEngine(name: "a", acceptsMemoryLimit: true)
+        let router = Router(engines: [engine], memoryBudget: 1000)
+
+        await #expect(
+            throws: RouterError.memoryLimitBelowMinimum(model: "a-one", memoryLimit: 99, minimum: 100)
+        ) {
+            try await router.open(model("a-one"), memoryLimit: 99)
+        }
+        #expect(engine.log.openedWithLimit.isEmpty)
+        #expect(await router.status().isEmpty)
+    }
+
+    /// An engine that needs room beyond the weights to load them says so.
+    @Test
+    func aLimitBelowTheEnginesMinimumIsRefusedBeforeTheModelOpens() async throws {
+        let engine = StubEngine(name: "a", acceptsMemoryLimit: true, minimumMemoryLimit: 300)
+        let router = Router(engines: [engine], memoryBudget: 1000)
+
+        await #expect(
+            throws: RouterError.memoryLimitBelowMinimum(model: "a-one", memoryLimit: 299, minimum: 300)
+        ) {
+            try await router.open(model("a-one"), memoryLimit: 299)
+        }
+        #expect(engine.log.openedWithLimit.isEmpty)
+
+        _ = try await router.open(model("a-one"), memoryLimit: 300)
+        #expect(await router.status().map(\.memoryLimit) == [300])
+    }
+
+    @Test
     func concurrentOpenersCannotOverfillTheBudget() async {
         let router = Router(engines: [StubEngine(name: "a")], memoryBudget: 250)
 

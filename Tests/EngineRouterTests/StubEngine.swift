@@ -8,7 +8,10 @@ struct StubEngine: InferenceEngine {
     let name: String
     var buildInfo: EngineBuildInfo?
     var isExclusive = false
+    var acceptsMemoryLimit = false
     var loadBytes = 100
+    /// The smallest memory limit a model opens with; `loadBytes` when nil.
+    var minimumMemoryLimit: Int?
     var failsToOpen = false
     /// Tokens every request yields, one event per token.
     var tokens: [Int] = [1, 2, 3]
@@ -27,14 +30,22 @@ struct StubEngine: InferenceEngine {
 
     func loadBytes(_ model: EngineModel) async throws -> Int { loadBytes }
 
+    func minimumMemoryLimit(_ model: EngineModel) async throws -> Int { minimumMemoryLimit ?? loadBytes }
+
     func open(_ model: EngineModel) async throws -> any LoadedModel {
         if failsToOpen { throw StubError.cannotOpen }
         return StubModel(engine: self, id: model.id)
     }
 
+    func open(_ model: EngineModel, memoryLimit: Int?) async throws -> any LoadedModel {
+        log.opened(model.id, memoryLimit: memoryLimit)
+        return try await open(model)
+    }
+
     /// What happened to the engine's models, for tests to observe.
     final class Log: Sendable {
         private let state = Mutex<(closed: [String], cancelled: Int, trimmed: Int)>(([], 0, 0))
+        private let limits = Mutex<[String: Int?]>([:])
         private let cancellations: AsyncStream<Void>
         private let cancellationSignal: AsyncStream<Void>.Continuation
         private let closeStarts: AsyncStream<Void>
@@ -47,6 +58,10 @@ struct StubEngine: InferenceEngine {
 
         var closed: [String] { state.withLock { $0.closed } }
         var trimmed: Int { state.withLock { $0.trimmed } }
+        /// The limit each model was last opened with, by model ID.
+        var openedWithLimit: [String: Int?] { limits.withLock { $0 } }
+
+        func opened(_ id: String, memoryLimit: Int?) { limits.withLock { $0[id] = memoryLimit } }
 
         func close(_ id: String) { state.withLock { $0.closed.append(id) } }
         func trim(_ bytes: Int) { state.withLock { $0.trimmed += bytes } }

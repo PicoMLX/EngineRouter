@@ -13,8 +13,16 @@ import Synchronization
 public struct MLXServeEngine: InferenceEngine {
     public let name = "mlx-serve"
     /// The library opens one model per process and does its own memory
-    /// admission against the whole machine, so nothing else is open beside it.
+    /// admission, so nothing else is open beside it.
     public let isExclusive = true
+
+    /// A model can open with a memory limit: the most it may hold, in bytes,
+    /// counting its weights, every request's KV cache, the prompt prefixes it
+    /// keeps and its copy of MLX's buffer pool. The engine sizes the context,
+    /// admits requests and wires memory within it. Without one the engine
+    /// plans as if the machine were its own, which suits a process that uses
+    /// the GPU for nothing else.
+    public let acceptsMemoryLimit = true
 
     private let library: MLXServeLibrary
 
@@ -22,7 +30,12 @@ public struct MLXServeEngine: InferenceEngine {
 
     /// - Parameter libraryURL: The `libPicoMlxServe.dylib` to load. Its `mlx.metallib` sits beside it.
     public init(libraryURL: URL) throws {
-        library = try MLXServeLibrary(url: libraryURL)
+        self.init(library: try MLXServeLibrary(url: libraryURL))
+    }
+
+    /// An engine over `library`, for tests that have no library file.
+    init(library: MLXServeLibrary) {
+        self.library = library
     }
 
     public func canServe(_ model: EngineModel) async -> Bool {
@@ -37,11 +50,27 @@ public struct MLXServeEngine: InferenceEngine {
         return Int(bytes)
     }
 
+    /// The weights and the room mlx-serve needs to load them: an eighth of
+    /// the weights, at most 6 GiB, and 1 GiB more.
+    public func minimumMemoryLimit(_ model: EngineModel) async throws -> Int {
+        let bytes = model.directory.path.withCString { library.minMemoryLimit($0) }
+        guard bytes > 0 else {
+            throw MLXServeError.model("\(model.directory.lastPathComponent) holds no model mlx-serve runs.")
+        }
+        return Int(bytes)
+    }
+
     public func open(_ model: EngineModel) async throws -> any LoadedModel {
+        try await open(model, memoryLimit: nil)
+    }
+
+    public func open(_ model: EngineModel, memoryLimit: Int?) async throws -> any LoadedModel {
         let directory = model.directory.path
+        let limit = Int64(max(0, memoryLimit ?? 0))
         let handle = try await library.onQueue { [library] in
             var message = [CChar](repeating: 0, count: 512)
-            guard let pointer = directory.withCString({ library.open($0, &message, Int32(message.count)) }) else {
+            guard let pointer = directory.withCString({ library.open($0, limit, &message, Int32(message.count)) })
+            else {
                 throw MLXServeError.model(string(fromUTF8: message))
             }
             return ModelHandle(pointer: pointer)
