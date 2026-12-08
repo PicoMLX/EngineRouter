@@ -111,10 +111,12 @@ reports each model's limit beside its `loadBytes`. An engine that takes no
 limit opens the model without one.
 
 Every engine takes a request's `temperature` and `topP`. Its `topK`, `minP`,
-repetition, presence and frequency penalties and `seed` reach only an engine
-that lists them in `samplingSettings`; other engines ignore them. So a caller
-that needs one checks `engineSamplingSettings()` before it sends the request.
-So far only mlx-serve lists any. A chat request's `reasoningEffort` is sent as
+repetition, presence and frequency penalties and `seed` count only on an
+engine that lists them in `samplingSettings`. An engine lists a setting only
+when it applies it as mlx-swift-lm does, and a seed only when each request's
+seed is its own, so a seeded reply repeats whatever runs beside it. So a
+caller that needs one checks `engineSamplingSettings()` before it sends the
+request. No engine lists any yet. A chat request's `reasoningEffort` is sent as
 `reasoning_effort`, for a model whose chat format takes it.
 
 ## Engines
@@ -307,8 +309,17 @@ let router = Router(
   can't hold the first two.
 - A request's `stopTokens` reach the library with it, and mlx-serve stops on
   exactly those. Its top-k, min-p, repetition, presence and frequency
-  penalties and seed reach the sampler too (interface version 5), so the
-  engine lists every `SamplingSetting`.
+  penalties and seed reach the sampler too (interface version 5). The engine
+  lists none of them yet, because mlx-serve applies them differently from
+  mlx-swift-lm:
+  - It filters top-k, top-p and min-p after the temperature, where
+    mlx-swift-lm filters before it. A request's `topP` is filtered this way
+    too.
+  - Its penalties cover the whole reply, where mlx-swift-lm's cover the last
+    20 tokens of prompt and reply.
+  - Its seed is each request's own key, but a seeded reply changes when the
+    request shares a batch, because the batch's logits differ in their low
+    bits.
 - Only the MLX engine is in the library: no llama.cpp, ds4, Neural Engine,
   images or outside plugins. The chat template is not loaded, as the app
   renders prompts.

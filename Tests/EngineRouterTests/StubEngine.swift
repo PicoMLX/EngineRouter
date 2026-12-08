@@ -36,6 +36,10 @@ struct StubEngine: InferenceEngine {
     /// Above temperature 0, starts each reply with a random token, whatever
     /// sampling settings it lists.
     var samplesAtRandom = false
+    /// Above temperature 0, gives a seeded request a random first token while
+    /// an unseeded one runs, as one random state for every request would. An
+    /// unseeded request runs until the next request starts.
+    var sharesOneRandomState = false
     let log = Log()
 
     func canServe(_ model: EngineModel) async -> Bool { model.id.hasPrefix(name) }
@@ -66,6 +70,26 @@ struct StubEngine: InferenceEngine {
         init() {
             (cancellations, cancellationSignal) = AsyncStream.makeStream()
             (closeStarts, closeStartSignal) = AsyncStream.makeStream()
+        }
+
+        /// The unseeded requests running on an engine that `sharesOneRandomState`.
+        private let running = Mutex<[Gate]>([])
+
+        /// Registers a request that runs until the next one starts.
+        func runUntilTheNextRequest() -> Gate {
+            let gate = Gate()
+            running.withLock { $0.append(gate) }
+            return gate
+        }
+
+        /// Called as a request starts: lets the running ones finish, and says whether there were any.
+        func requestStarts() -> Bool {
+            let gates = running.withLock { running in
+                defer { running = [] }
+                return running
+            }
+            for gate in gates { gate.open() }
+            return !gates.isEmpty
         }
 
         var closed: [String] { state.withLock { $0.closed } }
@@ -148,12 +172,19 @@ final class StubModel: LoadedModel {
             continuation.finish(throwing: StubError.closed)
             return stream
         }
-        let (produced, stopToken) = reply(to: request)
+        var besideAnother = false
+        var runsUntilTheNextRequest: StubEngine.Gate?
+        if engine.sharesOneRandomState, (request.temperature ?? 1) > 0 {
+            besideAnother = engine.log.requestStarts()
+            if request.seed == nil { runsUntilTheNextRequest = engine.log.runUntilTheNextRequest() }
+        }
+        let (produced, stopToken) = reply(to: request, randomFirst: besideAnother && request.seed != nil)
         let stalls = engine.stallsAfterFirstToken
         let log = engine.log
         let task = Task {
             for (index, token) in produced.enumerated() {
                 continuation.yield(.tokens([token]))
+                if index == 0, let runsUntilTheNextRequest { await runsUntilTheNextRequest.wait() }
                 if stalls, index == 0 {
                     // Sleeps until the consumer goes away.
                     try? await Task.sleep(for: .seconds(3600))
@@ -181,9 +212,11 @@ final class StubModel: LoadedModel {
     func stopTokens() async throws -> Set<Int>? { engine.reportedStopTokens }
 
     /// The tokens `request` gets, and the token that stopped them when one did.
-    private func reply(to request: EngineRequest) -> (tokens: [Int], stop: Int?) {
+    private func reply(to request: EngineRequest, randomFirst: Bool) -> (tokens: [Int], stop: Int?) {
         var written = engine.tokens + [0]
-        if engine.samplesAtRandom, (request.temperature ?? 1) > 0 { written[0] = Int.random(in: 1...1_000_000) }
+        if randomFirst || (engine.samplesAtRandom && (request.temperature ?? 1) > 0) {
+            written[0] = Int.random(in: 1...1_000_000)
+        }
         let stops = engine.acceptsStopTokens && !engine.ignoresStopTokens ? request.stopTokens ?? [0] : [0]
         let limit = min(engine.ignoresMaxTokens ? .max : request.maxTokens ?? .max, 1000)
         var tokens: [Int] = []

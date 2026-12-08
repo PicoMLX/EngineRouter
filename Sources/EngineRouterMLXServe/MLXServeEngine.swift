@@ -33,8 +33,13 @@ public struct MLXServeEngine: InferenceEngine {
     /// before it could say.
     public var modelSupport: EngineModelSupport? { library.modelSupport }
 
-    /// The library's sampler takes every setting a request carries.
-    public let samplingSettings = Set(SamplingSetting.allCases)
+    /// None yet. The library takes every setting, but applies them
+    /// differently from mlx-swift-lm. It filters top-k, top-p and min-p after
+    /// the temperature rather than before it. Its penalties cover the whole
+    /// reply rather than the last 20 tokens of prompt and reply. Its seed is
+    /// each request's own key, but a seeded reply changes when the request
+    /// shares a batch, as the batch's logits differ in their low bits.
+    public let samplingSettings: Set<SamplingSetting> = []
 
     /// - Parameter libraryURL: The `libPicoMlxServe.dylib` to load. Its `mlx.metallib` sits beside it.
     public init(libraryURL: URL) throws {

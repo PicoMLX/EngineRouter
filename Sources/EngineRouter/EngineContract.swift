@@ -79,9 +79,16 @@ public func engineContractViolations(
         }
         if engine.samplingSettings.contains(.seed) {
             let seeded = EngineRequest(promptTokens: tokens, maxTokens: 8, temperature: 1, seed: 42)
-            let one = try await events(of: loaded.generate(seeded))
-            let two = try await events(of: loaded.generate(seeded))
-            check(tokenIDs(one) == tokenIDs(two), "Two temperature-1 requests with the same seed differ.")
+            let alone = try await events(of: loaded.generate(seeded))
+            // Again, beside a request that samples without a seed.
+            var neighbour = loaded.generate(EngineRequest(promptTokens: tokens, maxTokens: 64, temperature: 1))
+                .makeAsyncIterator()
+            _ = try await neighbour.next()
+            let beside = try await events(of: loaded.generate(seeded))
+            while try await neighbour.next() != nil {}
+            check(
+                tokenIDs(alone) == tokenIDs(beside),
+                "A temperature-1 request with a seed differs when another request runs beside it.")
         }
 
         // A reply stops on the tokens its request names, and on no others.

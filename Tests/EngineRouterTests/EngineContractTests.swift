@@ -86,8 +86,17 @@ struct EngineContractTests {
 
         #expect(violations == [
             "A temperature-1 request with topK 1 differs from a greedy one.",
-            "Two temperature-1 requests with the same seed differ.",
+            "A temperature-1 request with a seed differs when another request runs beside it.",
         ])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anEngineWhoseSeededRequestsShareOneRandomStateIsCaught() async {
+        let violations = await engineContractViolations(
+            of: StubEngine(name: "a", samplingSettings: [.seed], sharesOneRandomState: true), model: model,
+            prompt: "hi")
+
+        #expect(violations == ["A temperature-1 request with a seed differs when another request runs beside it."])
     }
 
     @Test

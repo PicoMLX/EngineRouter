@@ -32,14 +32,14 @@ struct MLXServeEngineTests {
     }
 
     @Test
-    func theEngineHonoursEverySamplingSetting() {
+    func theEngineListsNoSamplingSettingYet() {
         let library = MLXServeLibrary(
             canServe: { _ in 0 }, loadBytes: { _ in -1 }, minMemoryLimit: { _ in -1 }, open: { _, _, _, _ in nil },
             close: { _ in }, tokenize: { _, _, _, _, _ in -1 }, detokenize: { _, _, _, _, _ in -1 },
             submit: { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ in 1 }, cancel: { _, _ in },
             memory: { _, _ in -1 }, trim: { _, _ in 0 })
 
-        #expect(MLXServeEngine(library: library).samplingSettings == Set(SamplingSetting.allCases))
+        #expect(MLXServeEngine(library: library).samplingSettings.isEmpty)
     }
 }
 
