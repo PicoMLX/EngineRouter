@@ -359,7 +359,7 @@ struct LocalCodeGLMLiveTests {
         let router = Router(engines: [engine], memoryBudget: Int(ProcessInfo.processInfo.physicalMemory))
         let model = EngineModel(
             id: "glm-5.3-flash", directory: URL(fileURLWithPath: try #require(LiveLocalCode.glmDirectory)))
-        let loaded = try await router.open(model)
+        let loaded = try await router.open(model, on: engine.name)
         let chat = try #require(loaded as? any ChatModel)
         // Its tokens are not DeepSeek's, so the token-level calls refuse it.
         await #expect(throws: LocalCodeError.chatOnly) { try await loaded.tokenize("x") }
@@ -388,7 +388,7 @@ struct LocalCodeGLMLiveTests {
         #expect(second.completion.promptTokenCount == counted)
         #expect(second.completion.cachedPromptTokenCount > 0)
 
-        await router.close(model.id)
+        await router.close(model.id, on: engine.name)
     }
 }
 
@@ -409,7 +409,7 @@ struct LocalCodeLiveTests {
         let router = Router(engines: [engine], memoryBudget: Int(ProcessInfo.processInfo.physicalMemory))
         let model = EngineModel(
             id: "deepseek-4.1-flash", directory: URL(fileURLWithPath: try #require(LiveLocalCode.modelDirectory)))
-        let loaded = try await router.open(model)
+        let loaded = try await router.open(model, on: engine.name)
         let status = try #require(await router.status().first)
         #expect(status.engine == "local-code")
         #expect(status.loadBytes > 0)
@@ -460,7 +460,7 @@ struct LocalCodeLiveTests {
         let afterCancel = try await run(loaded, EngineRequest(promptTokens: prompt, maxTokens: 2, temperature: 0))
         #expect(afterCancel.tokens == Array(tokens.prefix(2)))
 
-        await router.close(model.id)
+        await router.close(model.id, on: engine.name)
         #expect(await router.status().isEmpty)
         await #expect(throws: LocalCodeError.closed) {
             for try await _ in loaded.generate(EngineRequest(promptTokens: prompt)) {}
@@ -476,7 +476,7 @@ struct LocalCodeLiveTests {
         let router = Router(engines: [engine], memoryBudget: Int(ProcessInfo.processInfo.physicalMemory))
         let model = EngineModel(
             id: "deepseek-4.1-flash", directory: URL(fileURLWithPath: try #require(LiveLocalCode.modelDirectory)))
-        let chat = try #require(try await router.open(model) as? any ChatModel)
+        let chat = try #require(try await router.open(model, on: engine.name) as? any ChatModel)
         let weather = ChatTool(
             name: "get_weather", description: "Today's weather in a city.",
             parameters: #"{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}"#)
@@ -502,7 +502,7 @@ struct LocalCodeLiveTests {
         #expect(second.completion.promptTokenCount == counted)
         #expect(second.completion.cachedPromptTokenCount > 0)
 
-        await router.close(model.id)
+        await router.close(model.id, on: engine.name)
     }
 
     @Test(.timeLimit(.minutes(30)))

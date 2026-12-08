@@ -25,7 +25,8 @@ let router = Router(
     engines: [try LocalCodeEngine(libraryURL: libraryURL)],
     memoryBudget: 96 << 30)
 
-let model = try await router.open(EngineModel(id: "deepseek-4.1-flash", directory: modelDirectory))
+let deepSeek = EngineModel(id: "deepseek-4.1-flash", directory: modelDirectory)
+let model = try await router.open(deepSeek, on: "local-code")
 let prompt = try await model.tokenize("<｜begin▁of▁sentence｜><｜User｜>Hello<｜Assistant｜></think>")
 var reply: [Int] = []
 for try await event in model.generate(EngineRequest(promptTokens: prompt, maxTokens: 256)) {
@@ -36,7 +37,7 @@ for try await event in model.generate(EngineRequest(promptTokens: prompt, maxTok
         print("\(completion.generatedTokenCount) tokens")
     }
 }
-await router.close(model.id)
+await router.close(deepSeek.id, on: "local-code")
 ```
 
 A completion whose reason is `.stop` names the token that stopped the reply in
@@ -89,10 +90,15 @@ adapter and its engine the request travels as an OpenAI Chat Completions body
 and the reply as its streamed chunks. So far Local Code's models are chat
 models; the others are token-level.
 
-`Router.open` goes to the first engine whose `canServe` accepts the model and
-charges the model's `loadBytes` against the budget. It throws when the model
-does not fit or when an exclusive engine is involved; the router never closes
-a model on its own, so the caller decides what to close.
+`Router.open` opens the model on the engine the caller names and charges the
+model's `loadBytes` against the budget. The router never picks an engine: it
+doesn't ask `canServe`, and an engine that can't run the model fails with its
+own error rather than the model moving on to another engine. An app can still
+ask an engine's `canServe` before a person picks it. The same model can be
+open on two engines at once, so a request running on one finishes there while
+new ones go to the other; `close` names the engine too. `open` throws when the
+model does not fit or when an exclusive engine is involved; the router never
+closes a model on its own, so the caller decides what to close.
 
 A model can also open with a `memoryLimit`. An engine that
 `acceptsMemoryLimit` (so far mlx-serve) holds the model to it, weights and

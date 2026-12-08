@@ -89,7 +89,7 @@ struct MLXLiveTests {
     @Test(.timeLimit(.minutes(10)))
     func theRouterGeneratesThroughMLX() async throws {
         let router = Router(engines: [MLXEngine()], memoryBudget: Int(ProcessInfo.processInfo.physicalMemory))
-        let loaded = try await router.open(try model)
+        let loaded = try await router.open(try model, on: "mlx")
         let status = try #require(await router.status().first)
         #expect(status.engine == "mlx")
         #expect(status.memory?.active ?? 0 > 0)
@@ -130,7 +130,7 @@ struct MLXLiveTests {
         #expect(!reply.contains(endOfTurn[0]))
         #expect(completion?.stopToken == nil, "The first request ended at its limit")
 
-        await router.close("mlx-live")
+        await router.close("mlx-live", on: "mlx")
         #expect(await router.status().isEmpty)
         await #expect(throws: MLXEngineError.closed) { try await loaded.tokenize("x") }
     }

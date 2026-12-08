@@ -157,7 +157,7 @@ struct TensorFoldLiveTests {
     @Test(.timeLimit(.minutes(10)))
     func theRouterGeneratesThroughTensorFold() async throws {
         let router = Router(engines: [try engine], memoryBudget: Int(ProcessInfo.processInfo.physicalMemory))
-        let loaded = try await router.open(try model)
+        let loaded = try await router.open(try model, on: "tensorfold")
         #expect(await router.status().first?.engine == "tensorfold")
 
         // A special token written in the text becomes one ID.
@@ -179,7 +179,7 @@ struct TensorFoldLiveTests {
         #expect(one.completion?.reason == .length)
         #expect(one.completion?.generatedTokenCount == 8)
 
-        await router.close("tensorfold-live")
+        await router.close("tensorfold-live", on: "tensorfold")
         #expect(await router.status().isEmpty)
         await #expect(throws: TensorFoldError.closed) { try await loaded.tokenize("x") }
     }

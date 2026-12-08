@@ -410,7 +410,7 @@ struct VMLXLiveTests {
     @Test(.timeLimit(.minutes(10)))
     func theRouterGeneratesThroughTheHelper() async throws {
         let router = Router(engines: [try await engine], memoryBudget: Int(ProcessInfo.processInfo.physicalMemory))
-        let loaded = try await router.open(try model)
+        let loaded = try await router.open(try model, on: "vmlx")
         #expect(await router.status().first?.engine == "vmlx")
         #expect(await loaded.memory().active > 0)
 
@@ -445,7 +445,7 @@ struct VMLXLiveTests {
         #expect(turn.completion?.stopToken == endOfTurn.first)
         #expect(!turn.tokens.contains(endOfTurn[0]))
 
-        await router.close("vmlx-live")
+        await router.close("vmlx-live", on: "vmlx")
         #expect(await router.status().isEmpty)
         await #expect(throws: VMLXError.closed) { try await loaded.tokenize("x") }
     }
