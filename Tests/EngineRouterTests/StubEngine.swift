@@ -32,6 +32,10 @@ struct StubEngine: InferenceEngine {
     var reportedStopTokens: Set<Int>?
     /// Says it accepts a request's stop tokens, and stops on 0 anyway.
     var ignoresStopTokens = false
+    var samplingSettings: Set<SamplingSetting> = []
+    /// Above temperature 0, starts each reply with a random token, whatever
+    /// sampling settings it lists.
+    var samplesAtRandom = false
     let log = Log()
 
     func canServe(_ model: EngineModel) async -> Bool { model.id.hasPrefix(name) }
@@ -178,7 +182,8 @@ final class StubModel: LoadedModel {
 
     /// The tokens `request` gets, and the token that stopped them when one did.
     private func reply(to request: EngineRequest) -> (tokens: [Int], stop: Int?) {
-        let written = engine.tokens + [0]
+        var written = engine.tokens + [0]
+        if engine.samplesAtRandom, (request.temperature ?? 1) > 0 { written[0] = Int.random(in: 1...1_000_000) }
         let stops = engine.acceptsStopTokens && !engine.ignoresStopTokens ? request.stopTokens ?? [0] : [0]
         let limit = min(engine.ignoresMaxTokens ? .max : request.maxTokens ?? .max, 1000)
         var tokens: [Int] = []

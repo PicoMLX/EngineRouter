@@ -32,17 +32,19 @@ final class MLXServeLibrary: @unchecked Sendable {
         UnsafeMutableRawPointer?, UnsafePointer<Int32>?, Int32, UnsafeMutablePointer<CChar>?, Int32
     ) -> Int32
     /// The request's ID and prompt, its token limit (0 for none), temperature and top-p (negative for the
-    /// engine's own), and the tokens it stops on with their count (-1 for the model's own end-of-sequence tokens).
+    /// engine's own), top-k, min-p and the repetition penalty (0 for off), the presence and frequency penalties
+    /// (0 for off), a pointer to the seed (`nil` for none), and the tokens it stops on with their count (-1 for the
+    /// model's own end-of-sequence tokens).
     typealias Submit = @convention(c) (
-        UnsafeMutableRawPointer?, UInt64, UnsafePointer<Int32>?, Int32, Int32, Float, Float, UnsafePointer<Int32>?,
-        Int32, EventCallback?, UnsafeMutableRawPointer?
+        UnsafeMutableRawPointer?, UInt64, UnsafePointer<Int32>?, Int32, Int32, Float, Float, Int32, Float, Float,
+        Float, Float, UnsafePointer<UInt64>?, UnsafePointer<Int32>?, Int32, EventCallback?, UnsafeMutableRawPointer?
     ) -> Int32
     typealias Cancel = @convention(c) (UnsafeMutableRawPointer?, UInt64) -> Void
     typealias Memory = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<Int64>?) -> Int32
     typealias Trim = @convention(c) (UnsafeMutableRawPointer?, Int64) -> Int64
 
     /// The version of the library's C interface this adapter is written against.
-    static let interfaceVersion: Int32 = 4
+    static let interfaceVersion: Int32 = 5
 
     /// Opening and closing a model block, so they run off Swift's cooperative executor.
     static let queue = DispatchQueue(label: "enginerouter.mlx-serve", qos: .userInitiated)

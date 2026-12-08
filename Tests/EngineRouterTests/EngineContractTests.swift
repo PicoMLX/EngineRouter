@@ -71,6 +71,26 @@ struct EngineContractTests {
     }
 
     @Test
+    func anEngineWhoseSamplingSettingsReachItsSamplerConforms() async {
+        let violations = await engineContractViolations(
+            of: StubEngine(name: "a", samplingSettings: [.topK, .seed]), model: model, prompt: "hi")
+
+        #expect(violations.isEmpty)
+    }
+
+    @Test
+    func anEngineThatListsSamplingSettingsItIgnoresIsCaught() async {
+        let violations = await engineContractViolations(
+            of: StubEngine(name: "a", samplingSettings: [.topK, .seed], samplesAtRandom: true), model: model,
+            prompt: "hi")
+
+        #expect(violations == [
+            "A temperature-1 request with topK 1 differs from a greedy one.",
+            "Two temperature-1 requests with the same seed differ.",
+        ])
+    }
+
+    @Test
     func anEngineThatCannotServeTheModelIsCaught() async {
         let violations = await engineContractViolations(of: StubEngine(name: "b"), model: model, prompt: "hi")
 

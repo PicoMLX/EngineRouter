@@ -33,6 +33,9 @@ public struct MLXServeEngine: InferenceEngine {
     /// before it could say.
     public var modelSupport: EngineModelSupport? { library.modelSupport }
 
+    /// The library's sampler takes every setting a request carries.
+    public let samplingSettings = Set(SamplingSetting.allCases)
+
     /// - Parameter libraryURL: The `libPicoMlxServe.dylib` to load. Its `mlx.metallib` sits beside it.
     public init(libraryURL: URL) throws {
         self.init(library: try MLXServeLibrary(url: libraryURL))
@@ -178,19 +181,23 @@ final class MLXServeModel: LoadedModel {
             guard state.closing == nil else { return .failure(.closed) }
             let id = state.nextID
             state.nextID += 1
-            // A negative value leaves the setting to the engine.
-            let refused = library.submit(
-                handle.pointer, id, prompt, Int32(prompt.count), maxTokens, request.temperature ?? -1,
-                request.topP ?? -1, stops, stopCount,
-                { context, tokens, count, status, usage in
-                    let request = Unmanaged<Request>.fromOpaque(context!)
-                    if status < 0 {
-                        request.takeUnretainedValue().deliver(tokens, count)
-                    } else {
-                        request.takeRetainedValue().finish(status, usage)
-                    }
-                },
-                context.toOpaque())
+            // A negative temperature or top-p leaves it to the engine; 0 turns the other settings off.
+            let refused = withUnsafePointer(to: request.seed ?? 0) { seed in
+                library.submit(
+                    handle.pointer, id, prompt, Int32(prompt.count), maxTokens, request.temperature ?? -1,
+                    request.topP ?? -1, Int32(clamping: request.topK ?? 0), request.minP ?? 0,
+                    request.repetitionPenalty ?? 0, request.presencePenalty ?? 0, request.frequencyPenalty ?? 0,
+                    request.seed == nil ? nil : seed, stops, stopCount,
+                    { context, tokens, count, status, usage in
+                        let request = Unmanaged<Request>.fromOpaque(context!)
+                        if status < 0 {
+                            request.takeUnretainedValue().deliver(tokens, count)
+                        } else {
+                            request.takeRetainedValue().finish(status, usage)
+                        }
+                    },
+                    context.toOpaque())
+            }
             return refused == 0 ? .success(id) : .failure(.generationFailed)
         }
         switch submitted {

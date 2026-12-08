@@ -51,6 +51,14 @@ struct ChatCompletionsBodyTests {
     }
 
     @Test
+    func aReasoningEffortIsSentAndOneLeftUnsetIsLeftOut() throws {
+        let message = ChatMessage(role: .user, content: "Hi")
+
+        #expect(try body(ChatRequest(messages: [message], reasoningEffort: "low"))["reasoning_effort"] as? String == "low")
+        #expect(try body(ChatRequest(messages: [message]))["reasoning_effort"] == nil)
+    }
+
+    @Test
     func toolParametersThatAreNotJSONAreRefused() {
         let request = ChatRequest(
             messages: [ChatMessage(role: .user, content: "Hi")], tools: [ChatTool(name: "t", parameters: "{")])

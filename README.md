@@ -110,6 +110,13 @@ them, which for mlx-serve is an eighth of the weights, at most 6 GiB, and
 reports each model's limit beside its `loadBytes`. An engine that takes no
 limit opens the model without one.
 
+Every engine takes a request's `temperature` and `topP`. Its `topK`, `minP`,
+repetition, presence and frequency penalties and `seed` reach only an engine
+that lists them in `samplingSettings`; other engines ignore them. So a caller
+that needs one checks `engineSamplingSettings()` before it sends the request.
+So far only mlx-serve lists any. A chat request's `reasoningEffort` is sent as
+`reasoning_effort`, for a model whose chat format takes it.
+
 ## Engines
 
 | Engine | How it is sourced | Licence | State |
@@ -298,8 +305,10 @@ let router = Router(
   and a first KV cache (an eighth of the weights, at most 6 GB, plus 1 GB),
   and what requests may use; mlx-serve refuses to open a model whose limit
   can't hold the first two.
-- A request's `stopTokens` reach the library with it (interface version 4),
-  and mlx-serve stops on exactly those.
+- A request's `stopTokens` reach the library with it, and mlx-serve stops on
+  exactly those. Its top-k, min-p, repetition, presence and frequency
+  penalties and seed reach the sampler too (interface version 5), so the
+  engine lists every `SamplingSetting`.
 - Only the MLX engine is in the library: no llama.cpp, ds4, Neural Engine,
   images or outside plugins. The chat template is not loaded, as the app
   renders prompts.

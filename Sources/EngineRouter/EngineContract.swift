@@ -71,6 +71,19 @@ public func engineContractViolations(
         let second = try await events(of: loaded.generate(limited))
         check(tokenIDs(second) == generated, "Two temperature-0 requests differ.")
 
+        // The sampling settings the engine lists reach its sampler.
+        if engine.samplingSettings.contains(.topK) {
+            let topOne = try await events(of: loaded.generate(
+                EngineRequest(promptTokens: tokens, maxTokens: limit, temperature: 1, topK: 1)))
+            check(tokenIDs(topOne) == generated, "A temperature-1 request with topK 1 differs from a greedy one.")
+        }
+        if engine.samplingSettings.contains(.seed) {
+            let seeded = EngineRequest(promptTokens: tokens, maxTokens: 8, temperature: 1, seed: 42)
+            let one = try await events(of: loaded.generate(seeded))
+            let two = try await events(of: loaded.generate(seeded))
+            check(tokenIDs(one) == tokenIDs(two), "Two temperature-1 requests with the same seed differ.")
+        }
+
         // A reply stops on the tokens its request names, and on no others.
         let natural = try await events(of: loaded.generate(
             EngineRequest(promptTokens: tokens, maxTokens: 64, temperature: 0)))
