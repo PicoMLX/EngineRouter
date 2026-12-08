@@ -104,6 +104,22 @@ final class MLXModel: LoadedModel {
         try await container().tokenizer.decode(tokenIds: tokens, skipSpecialTokens: false)
     }
 
+    /// The tokens mlx-swift-lm's loop stops on: the model's end-of-sequence
+    /// tokens, the tokenizer's, the configuration's extra ones, and the
+    /// tokenizer's unknown token.
+    func stopTokens() async throws -> Set<Int>? {
+        try await container().perform { context in
+            let tokenizer = context.tokenizer
+            var tokens = context.configuration.eosTokenIds
+            if let eos = tokenizer.eosTokenId { tokens.insert(eos) }
+            if let unknown = tokenizer.unknownTokenId { tokens.insert(unknown) }
+            for token in context.configuration.extraEOSTokens {
+                if let id = tokenizer.convertTokenToId(token) { tokens.insert(id) }
+            }
+            return tokens
+        }
+    }
+
     /// A request that sets no `temperature` or `topP` uses the model's own
     /// generation settings.
     func generate(_ request: EngineRequest) -> AsyncThrowingStream<EngineEvent, any Error> {

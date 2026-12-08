@@ -43,6 +43,16 @@ A completion whose reason is `.stop` names the token that stopped the reply in
 `stopToken`, for chat formats that end a reply with different tokens for
 different outcomes.
 
+A request can name the tokens its reply stops on, `stopTokens`, so the app
+that reads the reply and the engine that writes it end it on the same tokens.
+A model that `acceptsStopTokens` (so far mlx-serve's) stops on those and on no
+other; an empty set runs the reply to `maxTokens`, as for a benchmark's
+`ignore_eos`. Without a set it stops on the model's own end-of-sequence
+tokens. A model that doesn't accept a set ignores it and reports the tokens it
+stops on in `stopTokens()`, or `nil` when the engine can't say: the MLX
+adapter reports its set, and TensorFold, Osaurus's engine and Local Code
+don't yet.
+
 A character can span several tokens, and half of one decodes to nothing or to
 U+FFFD, so decode tokens together, never one event at a time. To show text as
 it arrives, decode the reply so far and emit what that adds to the text
@@ -283,6 +293,8 @@ let router = Router(
   and a first KV cache (an eighth of the weights, at most 6 GB, plus 1 GB),
   and what requests may use; mlx-serve refuses to open a model whose limit
   can't hold the first two.
+- A request's `stopTokens` reach the library with it (interface version 4),
+  and mlx-serve stops on exactly those.
 - Only the MLX engine is in the library: no llama.cpp, ds4, Neural Engine,
   images or outside plugins. The chat template is not loaded, as the app
   renders prompts.

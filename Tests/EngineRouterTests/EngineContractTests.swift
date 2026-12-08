@@ -35,6 +35,42 @@ struct EngineContractTests {
     }
 
     @Test
+    func anEngineThatTakesStopTokensConforms() async {
+        let violations = await engineContractViolations(
+            of: StubEngine(name: "a", acceptsStopTokens: true), model: model, prompt: "hi")
+
+        #expect(violations.isEmpty)
+    }
+
+    @Test
+    func anEngineThatSaysItTakesStopTokensButIgnoresThemIsCaught() async {
+        let violations = await engineContractViolations(
+            of: StubEngine(name: "a", acceptsStopTokens: true, ignoresStopTokens: true), model: model, prompt: "hi")
+
+        #expect(violations == [
+            "A request that stops on its first token, 1, does not stop on it.",
+            "A request with no stop tokens ends before its maxTokens, 5.",
+            "A request with no stop tokens does not get 0, which ended the reply, as a token.",
+        ])
+    }
+
+    @Test
+    func anEngineThatReportsTheStopTokensItStopsOnConforms() async {
+        let violations = await engineContractViolations(
+            of: StubEngine(name: "a", reportedStopTokens: [0, 7]), model: model, prompt: "hi")
+
+        #expect(violations.isEmpty)
+    }
+
+    @Test
+    func anEngineThatStopsOnATokenItDoesntReportIsCaught() async {
+        let violations = await engineContractViolations(
+            of: StubEngine(name: "a", reportedStopTokens: [7]), model: model, prompt: "hi")
+
+        #expect(violations == ["The reply stopped on 0, which stopTokens() leaves out."])
+    }
+
+    @Test
     func anEngineThatCannotServeTheModelIsCaught() async {
         let violations = await engineContractViolations(of: StubEngine(name: "b"), model: model, prompt: "hi")
 
