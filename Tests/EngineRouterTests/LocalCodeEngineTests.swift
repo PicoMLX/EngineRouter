@@ -340,6 +340,8 @@ private func chatTurn(
         case .text(let piece): text += piece
         case .reasoning: break
         case .toolCall(let call): calls.append(call)
+        case .rejectedToolCall(_, let name, let detail):
+            Issue.record("A call to \(name ?? "no function") was rejected: \(detail)")
         case .finished(let finished): completion = finished
         }
     }

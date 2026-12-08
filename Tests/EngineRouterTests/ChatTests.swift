@@ -51,6 +51,14 @@ struct ChatCompletionsBodyTests {
     }
 
     @Test
+    func aReasoningEffortIsSentAndOneLeftUnsetIsLeftOut() throws {
+        let message = ChatMessage(role: .user, content: "Hi")
+
+        #expect(try body(ChatRequest(messages: [message], reasoningEffort: "low"))["reasoning_effort"] as? String == "low")
+        #expect(try body(ChatRequest(messages: [message]))["reasoning_effort"] == nil)
+    }
+
+    @Test
     func toolParametersThatAreNotJSONAreRefused() {
         let request = ChatRequest(
             messages: [ChatMessage(role: .user, content: "Hi")], tools: [ChatTool(name: "t", parameters: "{")])
@@ -111,6 +119,38 @@ struct ChatCompletionsStreamTests {
         #expect(Array(result.events.dropLast()) == [
             .toolCall(ChatToolCall(id: "call_a", name: "weather", arguments: #"{"city":"Paris"}"#)),
             .toolCall(ChatToolCall(id: "call_1", name: "time", arguments: "{}")),
+        ])
+        guard case .finished(let completion) = result.events.last else {
+            Issue.record("The turn did not finish.")
+            return
+        }
+        #expect(completion.reason == .toolCalls)
+    }
+
+    /// A call whose arguments aren't a JSON object, or that names no function,
+    /// can't run: it arrives as what the model wrote, so the app can let the
+    /// model try again, and the calls beside it still arrive.
+    @Test
+    func aCallThatCantRunArrivesRejectedWithWhatTheModelWrote() throws {
+        let result = try events([
+            delta(#"{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"weather","arguments":"{\"city\":Paris}"}}]}"#),
+            delta(#"{"tool_calls":[{"index":1,"id":"call_b","function":{"arguments":"{}"}}]}"#),
+            delta(#"{"tool_calls":[{"index":2,"id":"call_c","function":{"name":"time","arguments":"[1]"}}]}"#),
+            delta(#"{"tool_calls":[{"index":3,"id":"call_d","function":{"name":"date"}}]}"#),
+            delta("{}", finish: "tool_calls"),
+            usage,
+        ])
+
+        #expect(Array(result.events.dropLast()) == [
+            .rejectedToolCall(
+                text: #"{"name":"weather","arguments":{"city":Paris}}"#, toolName: "weather",
+                detail: "Its arguments are not a JSON object."),
+            .rejectedToolCall(
+                text: #"{"name":"","arguments":{}}"#, toolName: nil, detail: "The call names no function."),
+            .rejectedToolCall(
+                text: #"{"name":"time","arguments":[1]}"#, toolName: "time",
+                detail: "Its arguments are not a JSON object."),
+            .toolCall(ChatToolCall(id: "call_d", name: "date", arguments: "{}")),
         ])
         guard case .finished(let completion) = result.events.last else {
             Issue.record("The turn did not finish.")

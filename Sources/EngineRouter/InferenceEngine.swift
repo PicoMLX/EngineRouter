@@ -32,6 +32,12 @@ public protocol InferenceEngine: Sendable {
     /// models aren't in the Hugging Face layout.
     var modelSupport: EngineModelSupport? { get }
 
+    /// The sampling settings beyond temperature and top-p that this engine
+    /// honours. It ignores a request's other settings, so a caller that
+    /// can't do without one refuses the request before it opens the model.
+    /// The default is none.
+    var samplingSettings: Set<SamplingSetting> { get }
+
     /// Whether this engine sizes itself to the machine's free memory. A model of
     /// an exclusive engine opens only when no other model is open, and no other
     /// model opens beside it.
@@ -69,6 +75,8 @@ public extension InferenceEngine {
     var buildInfo: EngineBuildInfo? { nil }
 
     var modelSupport: EngineModelSupport? { nil }
+
+    var samplingSettings: Set<SamplingSetting> { [] }
 
     var acceptsMemoryLimit: Bool { false }
 
@@ -120,6 +128,12 @@ public extension LoadedModel {
     func stopTokens() async throws -> Set<Int>? { nil }
 }
 
+/// A sampling setting beyond temperature and top-p, which an engine honours
+/// only when its `samplingSettings` list it.
+public enum SamplingSetting: String, Sendable, CaseIterable {
+    case topK, minP, repetitionPenalty, presencePenalty, frequencyPenalty, seed
+}
+
 public struct EngineRequest: Sendable, Equatable {
     public var promptTokens: [Int]
     /// The most tokens to generate; `nil` leaves the limit to the engine.
@@ -128,6 +142,26 @@ public struct EngineRequest: Sendable, Equatable {
     public var temperature: Float?
     /// `nil` is the engine's default.
     public var topP: Float?
+    /// Samples from the `topK` likeliest tokens; `nil` or `0` doesn't limit them.
+    public var topK: Int?
+    /// Leaves out tokens less likely than `minP` times the likeliest; `nil` or `0` leaves none out.
+    public var minP: Float?
+    /// Divides the likelihood of the tokens among the latest `repetitionContextSize` of the prompt and the reply;
+    /// `nil` or `1` leaves it.
+    public var repetitionPenalty: Float?
+    /// How many of the latest tokens the repetition penalty reads, as mlx-lm's `repetition_context_size`.
+    public var repetitionContextSize: Int
+    /// Subtracted once from each token among the latest `presenceContextSize`; `nil` or `0` subtracts nothing.
+    public var presencePenalty: Float?
+    /// How many of the latest tokens the presence penalty reads.
+    public var presenceContextSize: Int
+    /// Subtracted from a token once for each time it is among the latest `frequencyContextSize`; `nil` or `0`
+    /// subtracts nothing.
+    public var frequencyPenalty: Float?
+    /// How many of the latest tokens the frequency penalty reads.
+    public var frequencyContextSize: Int
+    /// A sample with the same seed and request repeats; `nil` samples afresh.
+    public var seed: UInt64?
     /// The tokens the reply stops on, and no others: the one that stops it
     /// is the completion's `stopToken`. An empty set runs the reply to
     /// `maxTokens`. `nil` leaves them to the engine, which stops on the
@@ -136,13 +170,24 @@ public struct EngineRequest: Sendable, Equatable {
     public var stopTokens: Set<Int>?
 
     public init(
-        promptTokens: [Int], maxTokens: Int? = nil, temperature: Float? = nil, topP: Float? = nil,
-        stopTokens: Set<Int>? = nil
+        promptTokens: [Int], maxTokens: Int? = nil, temperature: Float? = nil, topP: Float? = nil, topK: Int? = nil,
+        minP: Float? = nil, repetitionPenalty: Float? = nil, repetitionContextSize: Int = 20,
+        presencePenalty: Float? = nil, presenceContextSize: Int = 20, frequencyPenalty: Float? = nil,
+        frequencyContextSize: Int = 20, seed: UInt64? = nil, stopTokens: Set<Int>? = nil
     ) {
         self.promptTokens = promptTokens
         self.maxTokens = maxTokens
         self.temperature = temperature
         self.topP = topP
+        self.topK = topK
+        self.minP = minP
+        self.repetitionPenalty = repetitionPenalty
+        self.repetitionContextSize = repetitionContextSize
+        self.presencePenalty = presencePenalty
+        self.presenceContextSize = presenceContextSize
+        self.frequencyPenalty = frequencyPenalty
+        self.frequencyContextSize = frequencyContextSize
+        self.seed = seed
         self.stopTokens = stopTokens
     }
 }
