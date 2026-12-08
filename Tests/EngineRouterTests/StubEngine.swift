@@ -8,6 +8,7 @@ import Synchronization
 struct StubEngine: InferenceEngine {
     let name: String
     var buildInfo: EngineBuildInfo?
+    var modelSupport: EngineModelSupport?
     var isExclusive = false
     var acceptsMemoryLimit = false
     var loadBytes = 100

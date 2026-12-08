@@ -18,6 +18,18 @@ struct MLXServeEngineTests {
             return true
         }
     }
+
+    @Test
+    func theEngineSaysWhatItsLibraryRuns() {
+        let support = EngineModelSupport(architectures: ["qwen3_5"], weightFormats: ["affine"])
+        let library = MLXServeLibrary(
+            canServe: { _ in 0 }, loadBytes: { _ in -1 }, minMemoryLimit: { _ in -1 }, open: { _, _, _, _ in nil },
+            close: { _ in }, tokenize: { _, _, _, _, _ in -1 }, detokenize: { _, _, _, _, _ in -1 },
+            submit: { _, _, _, _, _, _, _, _, _, _, _ in 1 }, cancel: { _, _ in }, memory: { _, _ in -1 },
+            trim: { _, _ in 0 }, modelSupport: support)
+
+        #expect(MLXServeEngine(library: library).modelSupport == support)
+    }
 }
 
 /// An engine over entry points that stand in for the library: its model's
@@ -226,6 +238,20 @@ struct MLXServeModelTests {
 private enum LiveMLXServe {
     static var library: String? { ProcessInfo.processInfo.environment["ENGINEROUTER_MLXSERVE_LIBRARY"] }
     static var modelDirectory: String? { ProcessInfo.processInfo.environment["ENGINEROUTER_MLXSERVE_MODEL_DIR"] }
+}
+
+/// Reads what the real library says it runs, which opens no model. Set
+/// `ENGINEROUTER_MLXSERVE_LIBRARY` to enable it.
+@Suite(.enabled(if: LiveMLXServe.library != nil))
+struct MLXServeLibraryLiveTests {
+    @Test
+    func theLibrarySaysWhatItRuns() throws {
+        let engine = try MLXServeEngine(libraryURL: URL(fileURLWithPath: try #require(LiveMLXServe.library)))
+        let support = try #require(engine.modelSupport)
+
+        #expect(support.architectures.isSuperset(of: ["qwen3_5_moe", "inkling2_loop", "llama", "gemma4"]))
+        #expect(support.weightFormats == ["affine", "mxfp4", "mxfp8", "nvfp4", "unquantized"])
+    }
 }
 
 /// Runs against the real library and a model mlx-serve runs. Set both

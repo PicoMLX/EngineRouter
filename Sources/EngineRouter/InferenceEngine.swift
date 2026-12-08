@@ -27,6 +27,11 @@ public protocol InferenceEngine: Sendable {
     /// Source identity for this engine build, if available without opening a model.
     var buildInfo: EngineBuildInfo? { get }
 
+    /// The architectures and weight formats this engine runs, if it can say
+    /// without opening a model. `nil` when it can't, as for an engine whose
+    /// models aren't in the Hugging Face layout.
+    var modelSupport: EngineModelSupport? { get }
+
     /// Whether this engine sizes itself to the machine's free memory. A model of
     /// an exclusive engine opens only when no other model is open, and no other
     /// model opens beside it.
@@ -62,6 +67,8 @@ public protocol InferenceEngine: Sendable {
 
 public extension InferenceEngine {
     var buildInfo: EngineBuildInfo? { nil }
+
+    var modelSupport: EngineModelSupport? { nil }
 
     var acceptsMemoryLimit: Bool { false }
 

@@ -22,6 +22,20 @@ struct RouterTests {
         #expect(router.engineBuildInfos() == ["a": first, "b": second])
     }
 
+    @Test
+    func reportsWhatEachEngineRunsWithoutOpeningAModel() {
+        let text = EngineModelSupport(architectures: ["qwen3_5"], weightFormats: ["affine", "unquantized"])
+        let gguf = EngineModelSupport(architectures: ["llama"], weightFormats: ["gguf"])
+        let router = Router(
+            engines: [
+                StubEngine(name: "a", modelSupport: text), StubEngine(name: "a", modelSupport: gguf),
+                StubEngine(name: "b", modelSupport: gguf), StubEngine(name: "unknown"),
+            ],
+            memoryBudget: 1000)
+
+        #expect(router.engineModelSupport() == ["a": text, "b": gguf])
+    }
+
     /// The router doesn't choose an engine, and doesn't ask the named one
     /// whether it can serve the model: whether it can open it is the engine's
     /// to say. Engine "a" would serve "a-small"; it opens on "b" anyway. A

@@ -53,6 +53,15 @@ public actor Router {
             .compactMapValues { $0 }
     }
 
+    /// The architectures and weight formats each engine says it runs, by
+    /// engine name, available before any models open. Engines that can't say
+    /// are left out. When a name is registered more than once, the first
+    /// registration supplies it.
+    public nonisolated func engineModelSupport() -> [String: EngineModelSupport] {
+        Dictionary(engines.map { ($0.name, $0.modelSupport) }, uniquingKeysWith: { first, _ in first })
+            .compactMapValues { $0 }
+    }
+
     /// Opens `model` on the engine registered as `engine`, or returns it when
     /// it is already open or opening there. A model that is closing there
     /// finishes closing first and then opens afresh. The router doesn't ask

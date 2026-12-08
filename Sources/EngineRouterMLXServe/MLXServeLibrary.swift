@@ -59,6 +59,7 @@ final class MLXServeLibrary: @unchecked Sendable {
     let memory: Memory
     let trim: Trim
     let buildInfo: EngineBuildInfo?
+    let modelSupport: EngineModelSupport?
 
     init(url: URL) throws {
         guard url.isFileURL else { throw MLXServeError.library("The mlx-serve library must be a local file.") }
@@ -94,12 +95,15 @@ final class MLXServeLibrary: @unchecked Sendable {
         memory = try symbol("pico_ms_model_memory")
         trim = try symbol("pico_ms_trim")
         buildInfo = .loadNative(from: handle, symbol: "pico_ms_build_info_v1")
+        // A library built before the export says nothing about what it runs.
+        modelSupport = .loadNative(from: handle, symbol: "pico_ms_model_support_v1")
     }
 
     /// The entry points themselves, for tests that have no library file.
     init(
         canServe: CanServe, loadBytes: LoadBytes, minMemoryLimit: MinMemoryLimit, open: Open, close: Close,
-        tokenize: Tokenize, detokenize: Detokenize, submit: Submit, cancel: Cancel, memory: Memory, trim: Trim
+        tokenize: Tokenize, detokenize: Detokenize, submit: Submit, cancel: Cancel, memory: Memory, trim: Trim,
+        modelSupport: EngineModelSupport? = nil
     ) {
         self.canServe = canServe
         self.loadBytes = loadBytes
@@ -113,6 +117,7 @@ final class MLXServeLibrary: @unchecked Sendable {
         self.memory = memory
         self.trim = trim
         self.buildInfo = nil
+        self.modelSupport = modelSupport
     }
 
     /// Runs a blocking library call on ``queue``.

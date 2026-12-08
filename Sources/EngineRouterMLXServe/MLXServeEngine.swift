@@ -28,6 +28,11 @@ public struct MLXServeEngine: InferenceEngine {
 
     public var buildInfo: EngineBuildInfo? { library.buildInfo }
 
+    /// The `model_type`s the library's model plugins claim and the
+    /// quantization modes its loader reads, or `nil` for a library built
+    /// before it could say.
+    public var modelSupport: EngineModelSupport? { library.modelSupport }
+
     /// - Parameter libraryURL: The `libPicoMlxServe.dylib` to load. Its `mlx.metallib` sits beside it.
     public init(libraryURL: URL) throws {
         self.init(library: try MLXServeLibrary(url: libraryURL))
