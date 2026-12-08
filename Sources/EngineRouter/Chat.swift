@@ -111,6 +111,12 @@ public enum ChatEvent: Sendable, Equatable {
     case text(String)
     /// A complete call, arriving once the model has finished writing it.
     case toolCall(ChatToolCall)
+    /// A call the model wrote that the engine couldn't read as one. It is
+    /// neither text nor a call: `text` is what the model wrote, `toolName`
+    /// the function it named when that could be read, and `detail` why the
+    /// call was refused, without its arguments. The app can show the model
+    /// what it wrote and let it try again.
+    case rejectedToolCall(text: String, toolName: String?, detail: String)
     case finished(ChatCompletion)
 }
 
@@ -227,7 +233,9 @@ private extension ChatTool {
 
 /// Reads a streamed Chat Completions response one chunk at a time, as chat
 /// events. A tool call arrives whole, once the turn says it is over; its
-/// pieces may come in any number of chunks before that.
+/// pieces may come in any number of chunks before that. A call that names no
+/// function, or whose arguments aren't a JSON object, arrives as a rejected
+/// call.
 package struct ChatCompletionsStream {
     private struct PendingCall {
         var id = ""
@@ -284,9 +292,14 @@ package struct ChatCompletionsStream {
                 if reason != .length {
                     events += calls.keys.sorted().map { index in
                         let call = calls[index]!
+                        let arguments = call.arguments.isEmpty ? "{}" : call.arguments
+                        if let detail = Self.refusal(name: call.name, arguments: arguments) {
+                            return .rejectedToolCall(
+                                text: Self.written(name: call.name, arguments: arguments),
+                                toolName: call.name.isEmpty ? nil : call.name, detail: detail)
+                        }
                         return .toolCall(ChatToolCall(
-                            id: call.id.isEmpty ? "call_\(index)" : call.id, name: call.name,
-                            arguments: call.arguments.isEmpty ? "{}" : call.arguments))
+                            id: call.id.isEmpty ? "call_\(index)" : call.id, name: call.name, arguments: arguments))
                     }
                 }
                 calls = [:]
@@ -297,6 +310,22 @@ package struct ChatCompletionsStream {
             isFinished = true
         }
         return events
+    }
+
+    /// Why a finished call can't be run, or `nil` when it can.
+    private static func refusal(name: String, arguments: String) -> String? {
+        if name.isEmpty { return "The call names no function." }
+        guard (try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) is [String: Any] else {
+            return "Its arguments are not a JSON object."
+        }
+        return nil
+    }
+
+    /// A call as the model wrote it: its function's name and its arguments, as they came.
+    private static func written(name: String, arguments: String) -> String {
+        let quotedName = (try? JSONSerialization.data(withJSONObject: name, options: .fragmentsAllowed))
+            .map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+        return #"{"name":\#(quotedName),"arguments":\#(arguments)}"#
     }
 
     private func completion(reason: ChatCompletion.Reason, usage: [String: Any]) -> ChatCompletion {
