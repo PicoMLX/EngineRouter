@@ -17,6 +17,8 @@ final class MLXServeLibrary: @unchecked Sendable {
 
     typealias CanServe = @convention(c) (UnsafePointer<CChar>?) -> Int32
     typealias LoadBytes = @convention(c) (UnsafePointer<CChar>?) -> Int64
+    /// The smallest memory limit the model in the directory opens with, or -1.
+    typealias MinMemoryLimit = @convention(c) (UnsafePointer<CChar>?) -> Int64
     /// The model directory, the memory limit in bytes (0 for none), and a buffer for why the model did not open.
     typealias Open = @convention(c) (
         UnsafePointer<CChar>?, Int64, UnsafeMutablePointer<CChar>?, Int32
@@ -45,6 +47,7 @@ final class MLXServeLibrary: @unchecked Sendable {
 
     let canServe: CanServe
     let loadBytes: LoadBytes
+    let minMemoryLimit: MinMemoryLimit
     let open: Open
     let close: Close
     let tokenize: Tokenize
@@ -79,6 +82,7 @@ final class MLXServeLibrary: @unchecked Sendable {
         }
         canServe = try symbol("pico_ms_can_serve")
         loadBytes = try symbol("pico_ms_load_bytes")
+        minMemoryLimit = try symbol("pico_ms_min_memory_limit")
         open = try symbol("pico_ms_open")
         close = try symbol("pico_ms_close")
         tokenize = try symbol("pico_ms_tokenize")
@@ -92,11 +96,12 @@ final class MLXServeLibrary: @unchecked Sendable {
 
     /// The entry points themselves, for tests that have no library file.
     init(
-        canServe: CanServe, loadBytes: LoadBytes, open: Open, close: Close, tokenize: Tokenize,
-        detokenize: Detokenize, submit: Submit, cancel: Cancel, memory: Memory, trim: Trim
+        canServe: CanServe, loadBytes: LoadBytes, minMemoryLimit: MinMemoryLimit, open: Open, close: Close,
+        tokenize: Tokenize, detokenize: Detokenize, submit: Submit, cancel: Cancel, memory: Memory, trim: Trim
     ) {
         self.canServe = canServe
         self.loadBytes = loadBytes
+        self.minMemoryLimit = minMemoryLimit
         self.open = open
         self.close = close
         self.tokenize = tokenize

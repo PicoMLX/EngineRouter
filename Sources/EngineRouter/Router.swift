@@ -48,7 +48,8 @@ public actor Router {
     /// With a `memoryLimit`, an engine that `acceptsMemoryLimit` holds the
     /// model to it: its weights and everything it allocates for requests. The
     /// router then charges the limit rather than `loadBytes`, and refuses a
-    /// limit below `loadBytes` before anything loads. An engine that takes no
+    /// limit below the engine's `minimumMemoryLimit` for the model before
+    /// anything loads. An engine that takes no
     /// limit opens the model without one. A model that is already open keeps
     /// the limit it opened with.
     public func open(_ model: EngineModel, memoryLimit: Int? = nil) async throws -> any LoadedModel {
@@ -62,8 +63,11 @@ public actor Router {
         guard let engine = serving else { throw RouterError.noEngine(model: model.id) }
         let bytes = try await engine.loadBytes(model)
         let limit = engine.acceptsMemoryLimit ? memoryLimit.flatMap { $0 > 0 ? $0 : nil } : nil
-        if let limit, bytes > limit {
-            throw RouterError.memoryLimitBelowLoadBytes(model: model.id, memoryLimit: limit, loadBytes: bytes)
+        if let limit {
+            let minimum = try await engine.minimumMemoryLimit(model)
+            if limit < minimum {
+                throw RouterError.memoryLimitBelowMinimum(model: model.id, memoryLimit: limit, minimum: minimum)
+            }
         }
 
         // Another caller may have opened this model during the awaits above.
@@ -176,8 +180,9 @@ public enum RouterError: Error, Equatable, CustomStringConvertible {
     case noEngine(model: String)
     /// The model's charge exceeds what the budget has left.
     case insufficientMemory(needed: Int, available: Int)
-    /// The model was opened with a memory limit smaller than its `loadBytes`.
-    case memoryLimitBelowLoadBytes(model: String, memoryLimit: Int, loadBytes: Int)
+    /// The model was opened with a memory limit smaller than the engine's
+    /// `minimumMemoryLimit` for it.
+    case memoryLimitBelowMinimum(model: String, memoryLimit: Int, minimum: Int)
     /// The model, or one of `openModels`, belongs to an exclusive engine.
     case exclusiveConflict(openModels: [String])
 
@@ -187,8 +192,8 @@ public enum RouterError: Error, Equatable, CustomStringConvertible {
             "No engine can serve \(model)."
         case .insufficientMemory(let needed, let available):
             "The model needs \(needed) bytes and the memory budget has \(available) left."
-        case .memoryLimitBelowLoadBytes(let model, let memoryLimit, let loadBytes):
-            "\(model) needs \(loadBytes) bytes once open, more than its memory limit of \(memoryLimit)."
+        case .memoryLimitBelowMinimum(let model, let memoryLimit, let minimum):
+            "\(model) opens with a memory limit of at least \(minimum) bytes, more than its limit of \(memoryLimit)."
         case .exclusiveConflict(let openModels):
             "An engine that needs the machine's memory to itself cannot share it with: "
                 + openModels.joined(separator: ", ") + "."

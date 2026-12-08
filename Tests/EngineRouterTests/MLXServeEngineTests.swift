@@ -21,7 +21,8 @@ struct MLXServeEngineTests {
 }
 
 /// An engine over entry points that stand in for the library: its model's
-/// weights take 100 bytes, and an open records the limit it is handed and fails.
+/// weights take 100 bytes and open with a limit of at least 150, and an open
+/// records the limit it is handed and fails.
 @Suite(.serialized)
 struct MLXServeMemoryLimitTests {
     private static let openedWithLimit = Mutex<Int64?>(nil)
@@ -29,7 +30,7 @@ struct MLXServeMemoryLimitTests {
     private let model = EngineModel(id: "fake", directory: URL(fileURLWithPath: "/models/fake"))
 
     private let engine = MLXServeEngine(library: MLXServeLibrary(
-        canServe: { _ in 1 }, loadBytes: { _ in 100 },
+        canServe: { _ in 1 }, loadBytes: { _ in 100 }, minMemoryLimit: { _ in 150 },
         open: { _, limit, _, _ in
             MLXServeMemoryLimitTests.openedWithLimit.withLock { $0 = limit }
             return nil
@@ -41,6 +42,7 @@ struct MLXServeMemoryLimitTests {
     @Test
     func theEngineReportsTheWeightsAndTakesALimit() async throws {
         #expect(try await engine.loadBytes(model) == 100)
+        #expect(try await engine.minimumMemoryLimit(model) == 150)
         #expect(engine.acceptsMemoryLimit)
     }
 
@@ -55,17 +57,20 @@ struct MLXServeMemoryLimitTests {
     }
 
     @Test
-    func theRouterChargesTheLimitAndRefusesOneBelowTheWeights() async {
+    func theRouterChargesTheLimitAndRefusesOneBelowTheEnginesMinimum() async {
         let router = Router(engines: [engine], memoryBudget: 500)
 
         await #expect(throws: RouterError.insufficientMemory(needed: 1_000, available: 500)) {
             try await router.open(model, memoryLimit: 1_000)
         }
+        // Above the weights, but below what mlx-serve needs to load them.
+        Self.openedWithLimit.withLock { $0 = nil }
         await #expect(
-            throws: RouterError.memoryLimitBelowLoadBytes(model: "fake", memoryLimit: 99, loadBytes: 100)
+            throws: RouterError.memoryLimitBelowMinimum(model: "fake", memoryLimit: 149, minimum: 150)
         ) {
-            try await router.open(model, memoryLimit: 99)
+            try await router.open(model, memoryLimit: 149)
         }
+        #expect(Self.openedWithLimit.withLock { $0 } == nil)
     }
 }
 
@@ -84,7 +89,8 @@ struct MLXServeModelTests {
 
     private func model(close: @escaping MLXServeLibrary.Close = { _ in }) -> MLXServeModel {
         let library = MLXServeLibrary(
-            canServe: { _ in 1 }, loadBytes: { _ in 1 }, open: { _, _, _, _ in nil }, close: close,
+            canServe: { _ in 1 }, loadBytes: { _ in 1 }, minMemoryLimit: { _ in 1 }, open: { _, _, _, _ in nil },
+            close: close,
             // One token per byte of the text it is handed.
             tokenize: { _, text, length, out, capacity in
                 if let text, let out {

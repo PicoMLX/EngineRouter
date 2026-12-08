@@ -87,7 +87,10 @@ a model on its own, so the caller decides what to close.
 A model can also open with a `memoryLimit`. An engine that
 `acceptsMemoryLimit` (so far mlx-serve) holds the model to it, weights and
 requests together, and the router charges the limit instead of `loadBytes`.
-A limit below `loadBytes` is refused before anything loads. `status()`
+A limit below the engine's `minimumMemoryLimit` for the model is refused
+before anything loads: the weights and the room the engine needs to load
+them, which for mlx-serve is an eighth of the weights, at most 6 GiB, and
+1 GiB more. Other engines' minimum is `loadBytes`. `status()`
 reports each model's limit beside its `loadBytes`. An engine that takes no
 limit opens the model without one.
 

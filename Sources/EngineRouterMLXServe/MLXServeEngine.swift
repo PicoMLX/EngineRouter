@@ -50,6 +50,16 @@ public struct MLXServeEngine: InferenceEngine {
         return Int(bytes)
     }
 
+    /// The weights and the room mlx-serve needs to load them: an eighth of
+    /// the weights, at most 6 GiB, and 1 GiB more.
+    public func minimumMemoryLimit(_ model: EngineModel) async throws -> Int {
+        let bytes = model.directory.path.withCString { library.minMemoryLimit($0) }
+        guard bytes > 0 else {
+            throw MLXServeError.model("\(model.directory.lastPathComponent) holds no model mlx-serve runs.")
+        }
+        return Int(bytes)
+    }
+
     public func open(_ model: EngineModel) async throws -> any LoadedModel {
         try await open(model, memoryLimit: nil)
     }

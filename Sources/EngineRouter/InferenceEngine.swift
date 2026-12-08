@@ -46,6 +46,12 @@ public protocol InferenceEngine: Sendable {
     /// model opens with a memory limit, which it charges instead.
     func loadBytes(_ model: EngineModel) async throws -> Int
 
+    /// The smallest memory limit `model` opens with: its weights and the room
+    /// the engine needs to load them. The router refuses a smaller limit
+    /// before anything loads. Asked only of an engine that
+    /// `acceptsMemoryLimit`; the default is `loadBytes`.
+    func minimumMemoryLimit(_ model: EngineModel) async throws -> Int
+
     func open(_ model: EngineModel) async throws -> any LoadedModel
 
     /// Opens `model` held to `memoryLimit` bytes, or as `open(_:)` does when
@@ -58,6 +64,10 @@ public extension InferenceEngine {
     var buildInfo: EngineBuildInfo? { nil }
 
     var acceptsMemoryLimit: Bool { false }
+
+    func minimumMemoryLimit(_ model: EngineModel) async throws -> Int {
+        try await loadBytes(model)
+    }
 
     /// An engine that takes no limit opens the model as it always does.
     func open(_ model: EngineModel, memoryLimit: Int?) async throws -> any LoadedModel {

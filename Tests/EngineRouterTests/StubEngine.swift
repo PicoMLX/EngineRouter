@@ -10,6 +10,8 @@ struct StubEngine: InferenceEngine {
     var isExclusive = false
     var acceptsMemoryLimit = false
     var loadBytes = 100
+    /// The smallest memory limit a model opens with; `loadBytes` when nil.
+    var minimumMemoryLimit: Int?
     var failsToOpen = false
     /// Tokens every request yields, one event per token.
     var tokens: [Int] = [1, 2, 3]
@@ -27,6 +29,8 @@ struct StubEngine: InferenceEngine {
     func canServe(_ model: EngineModel) async -> Bool { model.id.hasPrefix(name) }
 
     func loadBytes(_ model: EngineModel) async throws -> Int { loadBytes }
+
+    func minimumMemoryLimit(_ model: EngineModel) async throws -> Int { minimumMemoryLimit ?? loadBytes }
 
     func open(_ model: EngineModel) async throws -> any LoadedModel {
         if failsToOpen { throw StubError.cannotOpen }
