@@ -92,7 +92,7 @@ a model on its own, so the caller decides what to close.
 | [Local Code](https://github.com/drawthingsai/local-code-community) | [Our fork](https://github.com/PicoMLX/local-code-community/tree/engine-router), built locally into a dynamic library | GPL-3.0 | `EngineRouterLocalCode`, macOS only, DeepSeek 4.1 and GLM 5.3 Flash checkpoints; see the licence note |
 | [mlx-serve](https://github.com/ddalcu/mlx-serve) | [Our fork](https://github.com/PicoMLX/mlx-serve/tree/engine-router), built locally into a dynamic library with its own copy of MLX | MIT | `EngineRouterMLXServe`, macOS 26.2 or later, text only; see below |
 | [Sushi](https://github.com/beamivalice/sushi) EXL3 | Through mlx-serve's vendored EXL3 module | Via mlx-serve | In the mlx-serve library, not yet run with an EXL3 model |
-| [TensorFold](https://github.com/ashhart/TensorFold) | [Our fork](https://github.com/PicoMLX/TensorFold/tree/engine-router), built locally into a dynamic library | Apache-2.0 | `EngineRouterTensorFold`, macOS only; so far run only against a synthetic checkpoint, see below |
+| [TensorFold](https://github.com/ashhart/TensorFold) | [Our fork](https://github.com/PicoMLX/TensorFold/tree/engine-router), built locally into a dynamic library | Apache-2.0 | `EngineRouterTensorFold`, macOS only; run against one real checkpoint so far, see below |
 | [Osaurus](https://github.com/osaurus-ai/osaurus)'s engine, [vmlx-swift](https://github.com/osaurus-ai/vmlx-swift) | [Our fork](https://github.com/PicoMLX/vmlx-swift/tree/engine-router), built into a helper process | MIT | `EngineRouterVMLX`, macOS only, text only, out of process (helper executable or XPC service); see below |
 
 Each adapter is its own library product. An app that depends only on
@@ -227,9 +227,10 @@ ENGINEROUTER_TENSORFOLD_MODEL_DIR=/path/to/model \
 swift test --filter TensorFoldLiveTests
 ```
 
-So far that test has only run against a synthetic checkpoint with random
-weights in a supported geometry, which exercises every call but says nothing
-about output quality.
+With the v1.3.10 library that test passes against
+`mlx-community/MiMo-V2.6-Distill-Qwen-9B-OptiQ-4bit`, which continues "The
+capital of France is" with " Paris. The Eiffel Tower is located". Before that
+it had only run against a synthetic checkpoint with random weights.
 
 ## Building the mlx-serve library
 
