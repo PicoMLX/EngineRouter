@@ -8,6 +8,21 @@ struct RouterTests {
         EngineModel(id: id, directory: URL(fileURLWithPath: "/models/\(id)"))
     }
 
+    /// An app lists the engines a person can pick from this, so one that
+    /// reports nothing about itself is still listed.
+    @Test
+    func listsEachEngineOnceInTheOrderItWasRegistered() {
+        let router = Router(
+            engines: [
+                StubEngine(name: "b"), StubEngine(name: "a"), StubEngine(name: "b", loadBytes: 1),
+                StubEngine(name: "unknown"),
+            ],
+            memoryBudget: 1000)
+
+        #expect(router.engineNames == ["b", "a", "unknown"])
+        #expect(Router(engines: [], memoryBudget: 1000).engineNames.isEmpty)
+    }
+
     @Test
     func reportsRegisteredEngineBuildsWithoutOpeningAModel() {
         let first = EngineBuildInfo(revision: String(repeating: "a", count: 40), tag: "v1.2.3", dirty: false)
