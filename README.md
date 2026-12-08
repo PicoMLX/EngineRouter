@@ -110,6 +110,20 @@ them, which for mlx-serve is an eighth of the weights, at most 6 GiB, and
 reports each model's limit beside its `loadBytes`. An engine that takes no
 limit opens the model without one.
 
+Every engine takes a request's `temperature` and `topP`. Its `topK`, `minP`,
+repetition, presence and frequency penalties and `seed` count only on an
+engine that lists them in `samplingSettings`. An engine lists a setting only
+when it applies it as mlx-swift-lm does: each penalty reads its window of the
+latest prompt and reply tokens (`repetitionContextSize` and the two like it,
+20 unless the request says otherwise), then top-p, min-p and top-k filter the
+log-probabilities before the temperature. It lists a seed only when the seed
+is the request's own random state, so another request's draws don't change
+the reply. A seeded reply can still change where two tokens nearly tie when
+the request shares a batch, whose logits differ in their low bits. So a
+caller that needs one checks `engineSamplingSettings()` before it sends the
+request. So far mlx-serve lists all six. A chat request's `reasoningEffort`
+is sent as `reasoning_effort`, for a model whose chat format takes it.
+
 ## Engines
 
 | Engine | How it is sourced | Licence | State |
@@ -298,8 +312,12 @@ let router = Router(
   and a first KV cache (an eighth of the weights, at most 6 GB, plus 1 GB),
   and what requests may use; mlx-serve refuses to open a model whose limit
   can't hold the first two.
-- A request's `stopTokens` reach the library with it (interface version 4),
-  and mlx-serve stops on exactly those.
+- A request's `stopTokens` reach the library with it, and mlx-serve stops on
+  exactly those. Its top-k, min-p, repetition, presence and frequency
+  penalties with their context sizes, and its seed, reach the sampler too
+  (interface version 5). The library samples Pico's requests as mlx-lm does,
+  where mlx-serve's own server filters after the temperature, and so the
+  engine lists every setting. The library's seed is each request's own key.
 - Only the MLX engine is in the library: no llama.cpp, ds4, Neural Engine,
   images or outside plugins. The chat template is not loaded, as the app
   renders prompts.

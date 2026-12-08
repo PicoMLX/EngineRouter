@@ -33,6 +33,14 @@ public struct MLXServeEngine: InferenceEngine {
     /// before it could say.
     public var modelSupport: EngineModelSupport? { library.modelSupport }
 
+    /// All of them. The library applies them as mlx-swift-lm does: each
+    /// penalty reads its window of the latest prompt and reply tokens, then
+    /// top-p, min-p and top-k filter the log-probabilities before the
+    /// temperature. A seed is the request's own random state. As on the MLX
+    /// path, a seeded reply can still change where two tokens are nearly tied
+    /// when the request shares a batch, whose logits differ in their low bits.
+    public let samplingSettings = Set(SamplingSetting.allCases)
+
     /// - Parameter libraryURL: The `libPicoMlxServe.dylib` to load. Its `mlx.metallib` sits beside it.
     public init(libraryURL: URL) throws {
         self.init(library: try MLXServeLibrary(url: libraryURL))
@@ -178,19 +186,25 @@ final class MLXServeModel: LoadedModel {
             guard state.closing == nil else { return .failure(.closed) }
             let id = state.nextID
             state.nextID += 1
-            // A negative value leaves the setting to the engine.
-            let refused = library.submit(
-                handle.pointer, id, prompt, Int32(prompt.count), maxTokens, request.temperature ?? -1,
-                request.topP ?? -1, stops, stopCount,
-                { context, tokens, count, status, usage in
-                    let request = Unmanaged<Request>.fromOpaque(context!)
-                    if status < 0 {
-                        request.takeUnretainedValue().deliver(tokens, count)
-                    } else {
-                        request.takeRetainedValue().finish(status, usage)
-                    }
-                },
-                context.toOpaque())
+            // A negative temperature or top-p leaves it to the engine; 0 turns the other settings off.
+            let refused = withUnsafePointer(to: request.seed ?? 0) { seed in
+                library.submit(
+                    handle.pointer, id, prompt, Int32(prompt.count), maxTokens, request.temperature ?? -1,
+                    request.topP ?? -1, Int32(clamping: request.topK ?? 0), request.minP ?? 0,
+                    request.repetitionPenalty ?? 0, Int32(clamping: request.repetitionContextSize),
+                    request.presencePenalty ?? 0, Int32(clamping: request.presenceContextSize),
+                    request.frequencyPenalty ?? 0, Int32(clamping: request.frequencyContextSize),
+                    request.seed == nil ? nil : seed, stops, stopCount,
+                    { context, tokens, count, status, usage in
+                        let request = Unmanaged<Request>.fromOpaque(context!)
+                        if status < 0 {
+                            request.takeUnretainedValue().deliver(tokens, count)
+                        } else {
+                            request.takeRetainedValue().finish(status, usage)
+                        }
+                    },
+                    context.toOpaque())
+            }
             return refused == 0 ? .success(id) : .failure(.generationFailed)
         }
         switch submitted {

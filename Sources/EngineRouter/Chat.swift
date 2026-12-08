@@ -24,6 +24,9 @@ public struct ChatRequest: Sendable, Equatable {
     public var toolChoice: ChatToolChoice
     /// Whether the model thinks before it answers; `nil` is the model's default.
     public var reasoning: Bool?
+    /// How much the model thinks, such as `low`, `medium` or `high`, for a
+    /// model whose chat format takes it; `nil` is the model's default.
+    public var reasoningEffort: String?
     /// The most tokens to generate; `nil` leaves the limit to the engine.
     public var maxTokens: Int?
     /// `0` is greedy; `nil` is the engine's default.
@@ -33,12 +36,13 @@ public struct ChatRequest: Sendable, Equatable {
 
     public init(
         messages: [ChatMessage], tools: [ChatTool] = [], toolChoice: ChatToolChoice = .auto, reasoning: Bool? = nil,
-        maxTokens: Int? = nil, temperature: Float? = nil, topP: Float? = nil
+        reasoningEffort: String? = nil, maxTokens: Int? = nil, temperature: Float? = nil, topP: Float? = nil
     ) {
         self.messages = messages
         self.tools = tools
         self.toolChoice = toolChoice
         self.reasoning = reasoning
+        self.reasoningEffort = reasoningEffort
         self.maxTokens = maxTokens
         self.temperature = temperature
         self.topP = topP
@@ -194,6 +198,7 @@ package extension ChatRequest {
         case .function(let name): body["tool_choice"] = ["type": "function", "function": ["name": name]]
         }
         if let reasoning { body["enable_thinking"] = reasoning }
+        if let reasoningEffort { body["reasoning_effort"] = reasoningEffort }
         if let maxTokens { body["max_tokens"] = maxTokens }
         if let temperature { body["temperature"] = Double(temperature) }
         if let topP { body["top_p"] = Double(topP) }

@@ -62,6 +62,13 @@ public actor Router {
             .compactMapValues { $0 }
     }
 
+    /// The sampling settings each engine honours beyond temperature and
+    /// top-p, by engine name, available before any models open. When a name
+    /// is registered more than once, the first registration supplies it.
+    public nonisolated func engineSamplingSettings() -> [String: Set<SamplingSetting>] {
+        Dictionary(engines.map { ($0.name, $0.samplingSettings) }, uniquingKeysWith: { first, _ in first })
+    }
+
     /// Opens `model` on the engine registered as `engine`, or returns it when
     /// it is already open or opening there. A model that is closing there
     /// finishes closing first and then opens afresh. The router doesn't ask
