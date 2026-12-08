@@ -33,13 +33,13 @@ public struct MLXServeEngine: InferenceEngine {
     /// before it could say.
     public var modelSupport: EngineModelSupport? { library.modelSupport }
 
-    /// None yet. The library takes every setting, but applies them
-    /// differently from mlx-swift-lm. It filters top-k, top-p and min-p after
-    /// the temperature rather than before it. Its penalties cover the whole
-    /// reply rather than the last 20 tokens of prompt and reply. Its seed is
-    /// each request's own key, but a seeded reply changes when the request
-    /// shares a batch, as the batch's logits differ in their low bits.
-    public let samplingSettings: Set<SamplingSetting> = []
+    /// All of them. The library applies them as mlx-swift-lm does: each
+    /// penalty reads its window of the latest prompt and reply tokens, then
+    /// top-p, min-p and top-k filter the log-probabilities before the
+    /// temperature. A seed is the request's own random state. As on the MLX
+    /// path, a seeded reply can still change where two tokens are nearly tied
+    /// when the request shares a batch, whose logits differ in their low bits.
+    public let samplingSettings = Set(SamplingSetting.allCases)
 
     /// - Parameter libraryURL: The `libPicoMlxServe.dylib` to load. Its `mlx.metallib` sits beside it.
     public init(libraryURL: URL) throws {
@@ -191,7 +191,9 @@ final class MLXServeModel: LoadedModel {
                 library.submit(
                     handle.pointer, id, prompt, Int32(prompt.count), maxTokens, request.temperature ?? -1,
                     request.topP ?? -1, Int32(clamping: request.topK ?? 0), request.minP ?? 0,
-                    request.repetitionPenalty ?? 0, request.presencePenalty ?? 0, request.frequencyPenalty ?? 0,
+                    request.repetitionPenalty ?? 0, Int32(clamping: request.repetitionContextSize),
+                    request.presencePenalty ?? 0, Int32(clamping: request.presenceContextSize),
+                    request.frequencyPenalty ?? 0, Int32(clamping: request.frequencyContextSize),
                     request.seed == nil ? nil : seed, stops, stopCount,
                     { context, tokens, count, status, usage in
                         let request = Unmanaged<Request>.fromOpaque(context!)

@@ -78,17 +78,25 @@ public func engineContractViolations(
             check(tokenIDs(topOne) == generated, "A temperature-1 request with topK 1 differs from a greedy one.")
         }
         if engine.samplingSettings.contains(.seed) {
+            // A seed is the request's own random state, so a neighbour that draws from another doesn't change the
+            // reply. Both neighbours make the same batch. The reply may differ from the one the request gets alone,
+            // as a batch's logits can differ in their low bits.
             let seeded = EngineRequest(promptTokens: tokens, maxTokens: 8, temperature: 1, seed: 42)
-            let alone = try await events(of: loaded.generate(seeded))
-            // Again, beside a request that samples without a seed.
-            var neighbour = loaded.generate(EngineRequest(promptTokens: tokens, maxTokens: 64, temperature: 1))
-                .makeAsyncIterator()
-            _ = try await neighbour.next()
-            let beside = try await events(of: loaded.generate(seeded))
-            while try await neighbour.next() != nil {}
+            func beside(_ temperature: Float) async throws -> [Int] {
+                var neighbour = loaded.generate(EngineRequest(
+                    promptTokens: tokens, maxTokens: 64, temperature: temperature, stopTokens: []))
+                    .makeAsyncIterator()
+                _ = try await neighbour.next()
+                let reply = try await events(of: loaded.generate(seeded))
+                while try await neighbour.next() != nil {}
+                return tokenIDs(reply)
+            }
+            let besideSampling = try await beside(1)
+            let besideGreedy = try await beside(0)
             check(
-                tokenIDs(alone) == tokenIDs(beside),
-                "A temperature-1 request with a seed differs when another request runs beside it.")
+                besideSampling == besideGreedy,
+                "A temperature-1 request with a seed draws differently beside a sampling request than beside a "
+                    + "greedy one.")
         }
 
         // A reply stops on the tokens its request names, and on no others.

@@ -37,7 +37,8 @@ final class MLXServeLibrary: @unchecked Sendable {
     /// model's own end-of-sequence tokens).
     typealias Submit = @convention(c) (
         UnsafeMutableRawPointer?, UInt64, UnsafePointer<Int32>?, Int32, Int32, Float, Float, Int32, Float, Float,
-        Float, Float, UnsafePointer<UInt64>?, UnsafePointer<Int32>?, Int32, EventCallback?, UnsafeMutableRawPointer?
+        Int32, Float, Int32, Float, Int32, UnsafePointer<UInt64>?, UnsafePointer<Int32>?, Int32, EventCallback?,
+        UnsafeMutableRawPointer?
     ) -> Int32
     typealias Cancel = @convention(c) (UnsafeMutableRawPointer?, UInt64) -> Void
     typealias Memory = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<Int64>?) -> Int32

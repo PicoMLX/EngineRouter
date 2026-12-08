@@ -86,7 +86,7 @@ struct EngineContractTests {
 
         #expect(violations == [
             "A temperature-1 request with topK 1 differs from a greedy one.",
-            "A temperature-1 request with a seed differs when another request runs beside it.",
+            "A temperature-1 request with a seed draws differently beside a sampling request than beside a greedy one.",
         ])
     }
 
@@ -96,7 +96,9 @@ struct EngineContractTests {
             of: StubEngine(name: "a", samplingSettings: [.seed], sharesOneRandomState: true), model: model,
             prompt: "hi")
 
-        #expect(violations == ["A temperature-1 request with a seed differs when another request runs beside it."])
+        #expect(violations == [
+            "A temperature-1 request with a seed draws differently beside a sampling request than beside a greedy one.",
+        ])
     }
 
     @Test

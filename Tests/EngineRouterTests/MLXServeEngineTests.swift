@@ -25,21 +25,21 @@ struct MLXServeEngineTests {
         let library = MLXServeLibrary(
             canServe: { _ in 0 }, loadBytes: { _ in -1 }, minMemoryLimit: { _ in -1 }, open: { _, _, _, _ in nil },
             close: { _ in }, tokenize: { _, _, _, _, _ in -1 }, detokenize: { _, _, _, _, _ in -1 },
-            submit: { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ in 1 }, cancel: { _, _ in },
+            submit: { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ in 1 }, cancel: { _, _ in },
             memory: { _, _ in -1 }, trim: { _, _ in 0 }, modelSupport: support)
 
         #expect(MLXServeEngine(library: library).modelSupport == support)
     }
 
     @Test
-    func theEngineListsNoSamplingSettingYet() {
+    func theEngineListsEverySamplingSetting() {
         let library = MLXServeLibrary(
             canServe: { _ in 0 }, loadBytes: { _ in -1 }, minMemoryLimit: { _ in -1 }, open: { _, _, _, _ in nil },
             close: { _ in }, tokenize: { _, _, _, _, _ in -1 }, detokenize: { _, _, _, _, _ in -1 },
-            submit: { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ in 1 }, cancel: { _, _ in },
+            submit: { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ in 1 }, cancel: { _, _ in },
             memory: { _, _ in -1 }, trim: { _, _ in 0 })
 
-        #expect(MLXServeEngine(library: library).samplingSettings.isEmpty)
+        #expect(MLXServeEngine(library: library).samplingSettings == Set(SamplingSetting.allCases))
     }
 }
 
@@ -59,7 +59,7 @@ struct MLXServeMemoryLimitTests {
             return nil
         },
         close: { _ in }, tokenize: { _, _, _, _, _ in -1 }, detokenize: { _, _, _, _, _ in -1 },
-        submit: { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ in 1 }, cancel: { _, _ in },
+        submit: { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ in 1 }, cancel: { _, _ in },
         memory: { _, _ in -1 }, trim: { _, _ in 0 }))
 
     @Test
@@ -120,22 +120,24 @@ struct MLXServeModelTests {
 
     private struct Sampling: Equatable {
         var temperature: Float, topP: Float, topK: Int32, minP: Float
-        var repetitionPenalty: Float, presencePenalty: Float, frequencyPenalty: Float, seed: UInt64?
+        var repetitionPenalty: Float, repetitionWindow: Int32, presencePenalty: Float, presenceWindow: Int32
+        var frequencyPenalty: Float, frequencyWindow: Int32, seed: UInt64?
     }
 
     private func model(
         close: @escaping MLXServeLibrary.Close = { _ in },
         // Stops at once, or at a limit of 2 runs to it; either way it names token 9.
         submit: @escaping MLXServeLibrary.Submit = {
-            _, _, _, _, maxTokens, temperature, topP, topK, minP, repetition, presence, frequency, seed, stops,
-            stopCount, callback, context in
+            _, _, _, _, maxTokens, temperature, topP, topK, minP, repetition, repetitionWindow, presence,
+            presenceWindow, frequency, frequencyWindow, seed, stops, stopCount, callback, context in
             FakeLibrary.submits.withLock { $0 += 1 }
             let handed = stopCount < 0 ? nil : Array(UnsafeBufferPointer(start: stops, count: Int(stopCount)))
             FakeLibrary.stops.withLock { $0.append(handed) }
             FakeLibrary.sampling.withLock {
                 $0.append(Sampling(
                     temperature: temperature, topP: topP, topK: topK, minP: minP, repetitionPenalty: repetition,
-                    presencePenalty: presence, frequencyPenalty: frequency, seed: seed?.pointee))
+                    repetitionWindow: repetitionWindow, presencePenalty: presence, presenceWindow: presenceWindow,
+                    frequencyPenalty: frequency, frequencyWindow: frequencyWindow, seed: seed?.pointee))
             }
             FakeLibrary.usage.withUnsafeBufferPointer { callback?(context, nil, 0, maxTokens == 2 ? 3 : 0, $0.baseAddress) }
             return 0
@@ -224,7 +226,8 @@ struct MLXServeModelTests {
             EngineRequest(promptTokens: [1]),
             EngineRequest(
                 promptTokens: [1], temperature: 0.7, topP: 0.9, topK: 40, minP: 0.05, repetitionPenalty: 1.1,
-                presencePenalty: 0.5, frequencyPenalty: 0.25, seed: 42),
+                repetitionContextSize: 64, presencePenalty: 0.5, presenceContextSize: 32, frequencyPenalty: 0.25,
+                frequencyContextSize: 16, seed: 42),
         ]
         for request in requests {
             for try await _ in model.generate(request) {}
@@ -232,11 +235,11 @@ struct MLXServeModelTests {
 
         #expect(FakeLibrary.sampling.withLock { $0 } == [
             Sampling(
-                temperature: -1, topP: -1, topK: 0, minP: 0, repetitionPenalty: 0, presencePenalty: 0,
-                frequencyPenalty: 0, seed: nil),
+                temperature: -1, topP: -1, topK: 0, minP: 0, repetitionPenalty: 0, repetitionWindow: 20,
+                presencePenalty: 0, presenceWindow: 20, frequencyPenalty: 0, frequencyWindow: 20, seed: nil),
             Sampling(
-                temperature: 0.7, topP: 0.9, topK: 40, minP: 0.05, repetitionPenalty: 1.1, presencePenalty: 0.5,
-                frequencyPenalty: 0.25, seed: 42),
+                temperature: 0.7, topP: 0.9, topK: 40, minP: 0.05, repetitionPenalty: 1.1, repetitionWindow: 64,
+                presencePenalty: 0.5, presenceWindow: 32, frequencyPenalty: 0.25, frequencyWindow: 16, seed: 42),
         ])
     }
 
@@ -246,7 +249,7 @@ struct MLXServeModelTests {
         FakeLibrary.cancelled.withLock { $0 = [] }
         let model = model(
             // Sends one token and leaves the request running, as a long reply would.
-            submit: { _, id, _, _, _, _, _, _, _, _, _, _, _, _, _, callback, context in
+            submit: { _, id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, callback, context in
                 FakeLibrary.running.withLock { $0 = (id, callback, UInt(bitPattern: context)) }
                 var token: Int32 = 5
                 callback?(context, &token, 1, -1, nil)
