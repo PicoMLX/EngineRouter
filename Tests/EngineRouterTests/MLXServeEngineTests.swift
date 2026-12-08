@@ -87,9 +87,24 @@ struct MLXServeModelTests {
         static let closeMayFinish = DispatchSemaphore(value: 0)
         /// What the fake detokenizer writes: text with a NUL character inside it.
         static let text: [UInt8] = Array("a\u{0}b".utf8)
+        /// A request a fake left running: its id, and its final callback's arguments.
+        static let running = Mutex<(id: UInt64, callback: MLXServeLibrary.EventCallback?, context: UInt)?>(nil)
+        /// The ids of the requests the library was asked to cancel.
+        static let cancelled = Mutex<[UInt64]>([])
     }
 
-    private func model(close: @escaping MLXServeLibrary.Close = { _ in }) -> MLXServeModel {
+    private func model(
+        close: @escaping MLXServeLibrary.Close = { _ in },
+        // Stops at once, or at a limit of 2 runs to it; either way it names token 9.
+        submit: @escaping MLXServeLibrary.Submit = { _, _, _, _, maxTokens, _, _, stops, stopCount, callback, context in
+            FakeLibrary.submits.withLock { $0 += 1 }
+            let handed = stopCount < 0 ? nil : Array(UnsafeBufferPointer(start: stops, count: Int(stopCount)))
+            FakeLibrary.stops.withLock { $0.append(handed) }
+            FakeLibrary.usage.withUnsafeBufferPointer { callback?(context, nil, 0, maxTokens == 2 ? 3 : 0, $0.baseAddress) }
+            return 0
+        },
+        cancel: @escaping MLXServeLibrary.Cancel = { _, _ in }
+    ) -> MLXServeModel {
         let library = MLXServeLibrary(
             canServe: { _ in 1 }, loadBytes: { _ in 1 }, minMemoryLimit: { _ in 1 }, open: { _, _, _, _ in nil },
             close: close,
@@ -109,15 +124,7 @@ struct MLXServeModelTests {
                 }
                 return Int32(text.count)
             },
-            // Stops at once, or at a limit of 2 runs to it; either way it names token 9.
-            submit: { _, _, _, _, maxTokens, _, _, stops, stopCount, callback, context in
-                FakeLibrary.submits.withLock { $0 += 1 }
-                let handed = stopCount < 0 ? nil : Array(UnsafeBufferPointer(start: stops, count: Int(stopCount)))
-                FakeLibrary.stops.withLock { $0.append(handed) }
-                FakeLibrary.usage.withUnsafeBufferPointer { callback?(context, nil, 0, maxTokens == 2 ? 3 : 0, $0.baseAddress) }
-                return 0
-            },
-            cancel: { _, _ in }, memory: { _, _ in 1 }, trim: { _, _ in 0 })
+            submit: submit, cancel: cancel, memory: { _, _ in 1 }, trim: { _, _ in 0 })
         return MLXServeModel(library: library, handle: ModelHandle(pointer: UnsafeMutableRawPointer(bitPattern: 1)!))
     }
 
@@ -170,6 +177,29 @@ struct MLXServeModelTests {
         }
 
         #expect(FakeLibrary.stops.withLock { $0 } == [nil, [], [3, 7]])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aConsumerThatStopsReadingCancelsItsRequestByID() async throws {
+        FakeLibrary.running.withLock { $0 = nil }
+        FakeLibrary.cancelled.withLock { $0 = [] }
+        let model = model(
+            // Sends one token and leaves the request running, as a long reply would.
+            submit: { _, id, _, _, _, _, _, _, _, callback, context in
+                FakeLibrary.running.withLock { $0 = (id, callback, UInt(bitPattern: context)) }
+                var token: Int32 = 5
+                callback?(context, &token, 1, -1, nil)
+                return 0
+            },
+            cancel: { _, id in FakeLibrary.cancelled.withLock { $0.append(id) } })
+
+        for try await _ in model.generate(EngineRequest(promptTokens: [1])) { break }
+        while FakeLibrary.cancelled.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(10)) }
+
+        let running = try #require(FakeLibrary.running.withLock { $0 })
+        #expect(FakeLibrary.cancelled.withLock { $0 } == [running.id])
+        // The library ends a cancelled request with its final callback, which releases it.
+        running.callback?(UnsafeMutableRawPointer(bitPattern: running.context), nil, 0, 1, nil)
     }
 
     @Test(.timeLimit(.minutes(1)))
