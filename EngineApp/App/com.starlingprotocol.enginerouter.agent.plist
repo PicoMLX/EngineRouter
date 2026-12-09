@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.starlingprotocol.enginerouter.agent</string>
+	<!-- The app's own executable, so the agent carries the app's signature and app group. -->
+	<key>BundleProgram</key>
+	<string>Contents/MacOS/EngineRouter</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>EngineRouter</string>
+		<string>--agent</string>
+	</array>
+	<!-- launchd starts the agent when Pico looks this name up. -->
+	<key>MachServices</key>
+	<dict>
+		<key>group.com.starlingprotocol.pico.engines</key>
+		<true/>
+	</dict>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>com.starlingprotocol.enginerouter</string>
+	</array>
+	<!-- Runs inference for someone waiting on it, so it isn't throttled as background work. -->
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>

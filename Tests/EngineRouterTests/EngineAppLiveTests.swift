@@ -1,0 +1,85 @@
+#if os(macOS)
+import EngineRouter
+@testable import EngineRouterRemote
+import Foundation
+import Synchronization
+import Testing
+
+private enum LiveEngineApp {
+    static var app: String? { ProcessInfo.processInfo.environment["ENGINEROUTER_ENGINE_APP"] }
+    static var modelDirectory: String? { ProcessInfo.processInfo.environment["ENGINEROUTER_ENGINE_APP_MODEL_DIR"] }
+}
+
+/// Runs a built engine app's mlx-serve process, as its agent does, without
+/// adding the agent. Set both variables to enable it:
+///
+///     ENGINEROUTER_ENGINE_APP=/path/to/EngineRouter.app \
+///     ENGINEROUTER_ENGINE_APP_MODEL_DIR=/path/to/model swift test --filter EngineAppLiveTests
+@Suite(.enabled(if: LiveEngineApp.app != nil && LiveEngineApp.modelDirectory != nil), .serialized)
+struct EngineAppLiveTests {
+    private var app: URL {
+        get throws { URL(fileURLWithPath: try #require(LiveEngineApp.app)) }
+    }
+
+    private var model: EngineModel {
+        get throws {
+            EngineModel(id: "engine-app-live", directory: URL(fileURLWithPath: try #require(LiveEngineApp.modelDirectory)))
+        }
+    }
+
+    /// The processes an engine started, in order.
+    private final class Started: Sendable {
+        let processes = Mutex<[EngineProcess]>([])
+    }
+
+    /// The app's mlx-serve engine, from the record its build wrote, started
+    /// as the agent starts it. `started` gets each process it starts.
+    private func engine(started: Started? = nil) throws -> ProcessEngine {
+        let app = try app
+        let record = try JSONDecoder().decode(
+            [RemoteEngineDescription].self, from: Data(contentsOf: app.appending(path: "Contents/Resources/engines.json")))
+        let description = try #require(record.first { $0.name == "mlx-serve" })
+        return ProcessEngine(description) {
+            let process = try EngineProcess.start(
+                executable: app.appending(path: "Contents/MacOS/EngineRouter"), arguments: ["--engine", "mlx-serve"])
+            started?.processes.withLock { $0.append(process) }
+            return process
+        }
+    }
+
+    @Test("The build's record describes mlx-serve as the library does")
+    func theRecordDescribesTheEngine() throws {
+        let engine = try engine()
+        #expect(engine.buildInfo != nil)
+        #expect(engine.modelSupport?.architectures.isEmpty == false)
+        #expect(engine.acceptsMemoryLimit)
+    }
+
+    @Test("mlx-serve in the app's own process meets the engine contract", .timeLimit(.minutes(10)))
+    func theAppsEngineMeetsTheContract() async throws {
+        #expect(await engineContractViolations(of: try engine(), model: try model, prompt: "The capital of France is") == [])
+    }
+
+    @Test("A request whose process ends before its first token runs again in a new process, with the same reply", .timeLimit(.minutes(10)))
+    func aRequestRunsAgainAfterACrash() async throws {
+        let started = Started()
+        let engine = try engine(started: started)
+        let model = try model
+        #expect(await engine.canServe(model))
+        let loaded = try await engine.open(model, memoryLimit: try await engine.minimumMemoryLimit(model) + (4 << 30))
+        let prompt = try await loaded.tokenize(String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 150))
+        let request = EngineRequest(promptTokens: prompt, maxTokens: 8, temperature: 0)
+        let first = try await ProcessEngineTests.collect(loaded.generate(request))
+        #expect(first.last.map(ProcessEngineTests.isFinished) == true)
+
+        // Ends the process while it reads the prompt, before any token.
+        let reply = Task { try await ProcessEngineTests.collect(loaded.generate(request)) }
+        try await Task.sleep(for: .milliseconds(50))
+        started.processes.withLock { $0[0] }.kill()
+        let again = try await reply.value
+        #expect(again.filter { !ProcessEngineTests.isFinished($0) } == first.filter { !ProcessEngineTests.isFinished($0) })
+        #expect(started.processes.withLock { $0.count } == 2)
+        await loaded.close()
+    }
+}
+#endif
