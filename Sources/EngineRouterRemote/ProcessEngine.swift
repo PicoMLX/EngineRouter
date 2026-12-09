@@ -59,7 +59,7 @@ public struct ProcessEngine: InferenceEngine {
     }
 
     public func canServe(_ model: EngineModel) async -> Bool {
-        (try? await runner.onEngine { await $0.canServe(model) }) ?? false
+        (try? await runner.onEngine { try await $0.canServeRemote(model) }) ?? false
     }
 
     public func loadBytes(_ model: EngineModel) async throws -> Int {
@@ -168,6 +168,8 @@ actor ProcessRunner {
         var generation: Int
         var reopening: Task<(RemoteModel, Int), any Error>?
         var isClosed = false
+        /// Set once the model has begun to close; every close waits for it.
+        var closing: Task<Void, Never>?
     }
 
     /// Processes that end in a row while a model is in use before the engine
@@ -317,17 +319,28 @@ actor ProcessRunner {
         return await loaded.trim(toFree: bytes)
     }
 
-    /// Returns once the model's process has closed it, or has exited.
+    /// Returns once the model's process has closed it, or has exited,
+    /// however many callers close it.
     func close(_ key: Int) async {
-        guard models[key] != nil else { return }
+        guard let open = models[key] else { return }
+        if let closing = open.closing { return await closing.value }
         models[key]?.isClosed = true
+        let closing = Task { await tearDown(key) }
+        models[key]?.closing = closing
+        await closing.value
+    }
+
+    /// Closes model `key` in its process, or waits for that process to exit,
+    /// and then forgets the model.
+    private func tearDown(_ key: Int) async {
         if let reopening = models[key]?.reopening { _ = try? await reopening.value }
-        guard let open = models.removeValue(forKey: key) else { return }
+        guard let open = models[key] else { return }
         if let loaded = open.loaded {
             await close(loaded, generation: open.generation)
         } else {
             await ends[open.generation]?.value
         }
+        models[key] = nil
     }
 
     /// The engine in a running process, started now if none runs.

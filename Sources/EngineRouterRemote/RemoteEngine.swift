@@ -153,8 +153,14 @@ public struct RemoteEngine: InferenceEngine {
     }
 
     public func canServe(_ model: EngineModel) async -> Bool {
-        guard case .bool(let serves)? = try? await session.call(.canServe(engine: name, model: model)) else {
-            return false
+        (try? await canServeRemote(model)) ?? false
+    }
+
+    /// What ``canServe(_:)`` asks, failing instead of answering `false` when
+    /// the connection ends, for a caller that tries again.
+    func canServeRemote(_ model: EngineModel) async throws -> Bool {
+        guard case .bool(let serves) = try await session.call(.canServe(engine: name, model: model)) else {
+            throw RemoteEngineError.malformedReply
         }
         return serves
     }

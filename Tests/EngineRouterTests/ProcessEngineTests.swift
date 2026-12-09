@@ -241,6 +241,44 @@ struct ProcessEngineTests {
         #expect(again < .seconds(2))
     }
 
+    @Test("Asking whether the engine runs a model, when its process ends first, asks again in a new process")
+    func askingAboutAModelRunsAgain() async throws {
+        let (asked, asking) = AsyncStream<Int>.makeStream()
+        let launcher = Launcher { number in
+            PausingEngine(tokens: [], canServeGate: number == 1 ? StubEngine.Gate() : nil, asked: { asking.yield(number) })
+        }
+        let engine = Self.engine(launcher)
+        let answer = Task { [model] in await engine.canServe(model) }
+        var asks = asked.makeAsyncIterator()
+        #expect(await asks.next() == 1)
+        launcher.process(1).crash()
+
+        #expect(await answer.value)
+        #expect(launcher.count == 2)
+    }
+
+    @Test("A second close of a model returns once its process has closed it, as the first does")
+    func aSecondCloseWaitsForTheFirst() async throws {
+        let gate = StubEngine.Gate()
+        let (closing, closes) = AsyncStream<Void>.makeStream()
+        let launcher = Launcher { _ in PausingEngine(tokens: [], closeGate: gate, closing: { closes.yield() }) }
+        let loaded = try await Self.engine(launcher).open(model)
+        let first = Task { await loaded.close() }
+        var started = closing.makeAsyncIterator()
+        await started.next()
+        let returned = Mutex(false)
+        let second = Task {
+            await loaded.close()
+            returned.withLock { $0 = true }
+        }
+        try await RemoteEngineTests.giveTimeToReturnEarly()
+        #expect(!returned.withLock { $0 })
+        gate.open()
+        await first.value
+        await second.value
+        #expect(returned.withLock { $0 })
+    }
+
     @Test("Letting go of the engine and its models ends the pipe to its process, so the process exits")
     func lettingGoEndsTheProcess() async throws {
         let launcher = Launcher { _ in PausingEngine(tokens: [7]) }
@@ -395,8 +433,18 @@ struct PausingEngine: InferenceEngine {
     var started: @Sendable () -> Void = {}
     /// Told each open's memory limit.
     var opened: @Sendable (Int?) -> Void = { _ in }
+    /// When set, `canServe` waits here, after telling `asked`.
+    var canServeGate: StubEngine.Gate?
+    var asked: @Sendable () -> Void = {}
+    /// When set, a model's `close` waits here, after telling `closing`.
+    var closeGate: StubEngine.Gate?
+    var closing: @Sendable () -> Void = {}
 
-    func canServe(_ model: EngineModel) async -> Bool { true }
+    func canServe(_ model: EngineModel) async -> Bool {
+        asked()
+        await canServeGate?.wait()
+        return true
+    }
     func loadBytes(_ model: EngineModel) async throws -> Int { 10 }
     func open(_ model: EngineModel) async throws -> any LoadedModel { try await open(model, memoryLimit: nil) }
 
@@ -426,6 +474,10 @@ struct PausingModel: LoadedModel {
 
     func memory() async -> EngineMemory { EngineMemory(active: 5, cache: 0, peak: 5) }
     func trim(toFree bytes: Int) async -> Int { 0 }
-    func close() async {}
+
+    func close() async {
+        engine.closing()
+        await engine.closeGate?.wait()
+    }
 }
 #endif
