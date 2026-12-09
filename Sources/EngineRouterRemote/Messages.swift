@@ -166,6 +166,9 @@ enum RemoteFailure: Codable, Equatable, Sendable {
         switch error {
         case let error as RouterError: self = .router(error)
         case RemoteEngineError.engine(let message): self = .message(message)
+        // This server's own engine has gone, not the connection to it, so the
+        // client hears that the engine's process ended.
+        case RemoteEngineError.disconnected: self = .remote(.engineProcessEnded)
         case let error as RemoteEngineError: self = .remote(error)
         default: self = .message(String(describing: error))
         }

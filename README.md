@@ -500,6 +500,12 @@ and the parent connects with `RemoteEngines.connect(app:toServer:fromServer:)`.
   it and freed its memory, or the process has ended. Letting go of every
   remote engine and model ends the connection, and the server closes that
   connection's models.
+- **An engine's process ending.** A server can serve engines that run in
+  processes of their own, such as `RemoteEngine`s it reached itself. When one
+  of those processes ends, the app's requests on that engine fail with
+  `RemoteEngineError.engineProcessEnded`, and its models there are gone.
+  `RemoteEngineError.disconnected` means the app's own connection ended, and
+  its models there are still closing.
 - **Signatures.** Each side requires the other's signature.
   `codeSigningRequirement(team:appStoreIdentifiers:)` accepts the team's
   Apple Development and Developer ID certificates. Apple re-signs App Store

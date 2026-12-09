@@ -460,8 +460,13 @@ public enum RemoteEngineError: Error, Codable, Equatable, CustomStringConvertibl
     case engine(String)
     /// The engines' process sent an answer this client can't read.
     case malformedReply
-    /// The engines' process has ended, or its pipe has closed.
+    /// The engines' process has ended, or its pipe has closed. The models
+    /// this app opened there are closing.
     case disconnected
+    /// The connection is still up, but the process behind it that ran this
+    /// engine has ended, as when an engine app's agent serves each engine
+    /// from a process of its own. The engine's models there are gone.
+    case engineProcessEnded
 
     public var description: String {
         switch self {
@@ -473,6 +478,7 @@ public enum RemoteEngineError: Error, Codable, Equatable, CustomStringConvertibl
             "\(app) is using the engines. They can serve this app once \(app) has closed its models or quit."
         case .malformedReply: "The engines' process sent an answer this app can't read."
         case .disconnected: "The engines' process has ended."
+        case .engineProcessEnded: "The engine's process has ended. Its models have closed."
         }
     }
 }

@@ -359,6 +359,36 @@ struct RemoteEngineTests {
         await #expect(throws: RemoteEngineError.disconnected) { _ = try await remote.loadBytes(model) }
     }
 
+    @Test("When an engine's own process ends behind the server, the app hears that the engine's process ended, and its connection stays up")
+    func anEnginesProcessEndsBehindTheServer() async throws {
+        // The engine's process, which the agent reaches over pipes.
+        let process = HandDrivenServer()
+        let reaching = Task {
+            try await RemoteEngines.connect(app: "agent", toServer: process.toServer, fromServer: process.fromServer)
+        }
+        let hello = try #require(await process.next())
+        process.answer(hello.id, .hello(
+            contractVersion: RemoteContract.contractVersion, version: "engine",
+            engines: [RemoteEngineDescription(StubEngine(name: "a"))], closingModels: []))
+        let app = try await Self.connect(to: EngineServer(engines: try await reaching.value.engines, version: "app"))
+
+        let opening = Task { try await app.engines[0].open(model) }
+        let open = try #require(await process.next())
+        process.answer(open.id, .opened(model: 1, acceptsStopTokens: false, isChat: false))
+        let loaded = try await opening.value
+        let generation = Task {
+            for try await _ in loaded.generate(EngineRequest(promptTokens: [1])) {}
+        }
+        _ = try #require(await process.next())
+        process.end()
+
+        await #expect(throws: RemoteEngineError.engineProcessEnded) { try await generation.value }
+        await #expect(throws: RemoteEngineError.engineProcessEnded) { _ = try await app.engines[0].loadBytes(model) }
+        // The server still answers this app.
+        try await app.waitForClosingModels()
+        await loaded.close()
+    }
+
     @Test("An app reaches the engines over XPC, and each side refuses a peer without the signature it requires")
     func theEnginesAnswerOverXPC() async throws {
         let ours = try Self.ownCodeSigningRequirement()
