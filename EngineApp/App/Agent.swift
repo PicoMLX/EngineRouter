@@ -10,7 +10,20 @@ enum Agent {
     /// Named under Pico's app group: a sandboxed app can only look up a
     /// service whose name starts with one of its groups.
     static let machServiceName = "group.com.starlingprotocol.pico.engines"
-    static var service: SMAppService { .agent(plistName: "com.starlingprotocol.enginerouter.agent.plist") }
+    private static var service: SMAppService { .agent(plistName: "com.starlingprotocol.enginerouter.agent.plist") }
+
+    /// The agent's status, asked off the main thread like ``change(add:)``.
+    @concurrent static func status() async -> SMAppService.Status { service.status }
+
+    /// Adds or removes the agent. Off the main thread: adding checks the
+    /// app's signature, which macOS flags when it blocks the window.
+    @concurrent static func change(add: Bool) async throws {
+        if add {
+            try service.register()
+        } else {
+            try await service.unregister()
+        }
+    }
 
     /// Our team, whose Developer ID and Apple Development certificates sign Pico.
     private static let team = "TPKP4XK352"

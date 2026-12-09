@@ -15,14 +15,15 @@ struct EngineRouterApp: App {
 }
 
 struct AgentView: View {
-    @State private var status = Agent.service.status
+    /// `nil` while the window asks, or while it adds or removes the agent.
+    @State private var status: SMAppService.Status?
     @State private var problem: String?
     private let engines = EngineRecord.read()
 
     var body: some View {
         Form {
             Section("Agent") {
-                LabeledContent("Status", value: Self.text(for: status))
+                LabeledContent("Status", value: status.map(Self.text(for:)) ?? "Checking…")
                 if status == .requiresApproval {
                     Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
                 }
@@ -30,8 +31,10 @@ struct AgentView: View {
                     Text(problem).foregroundStyle(.red)
                 }
                 Button(status == .enabled ? "Remove the Agent" : "Add the Agent") {
-                    change(add: status != .enabled)
+                    let add = status != .enabled
+                    Task { await change(add: add) }
                 }
+                .disabled(status == nil)
             }
             Section("Engines") {
                 if engines.isEmpty {
@@ -45,25 +48,23 @@ struct AgentView: View {
         .formStyle(.grouped)
         .frame(width: 440)
         .task {
+            status = await Agent.status()
             // macOS reports an agent never added as `.notFound`, not
             // `.notRegistered`; a plist really missing fails the add, which
             // the window shows.
-            if status == .notRegistered || status == .notFound { change(add: true) }
+            if status == .notRegistered || status == .notFound { await change(add: true) }
         }
     }
 
-    private func change(add: Bool) {
+    private func change(add: Bool) async {
+        status = nil
         do {
-            if add {
-                try Agent.service.register()
-            } else {
-                try Agent.service.unregister()
-            }
+            try await Agent.change(add: add)
             problem = nil
         } catch {
             problem = error.localizedDescription
         }
-        status = Agent.service.status
+        status = await Agent.status()
     }
 
     private static func text(for status: SMAppService.Status) -> String {
