@@ -518,6 +518,39 @@ and the parent connects with `RemoteEngines.connect(app:toServer:fromServer:)`.
   builds with a certificate that doesn't name the team, so the side that
   serves names the App Store bundle identifiers it accepts.
 
+### Each engine in a process of its own
+
+A server that runs each engine in a process of its own serves a
+`ProcessEngine` for each. It describes the engine from a
+`RemoteEngineDescription` written beforehand, so listing the engine starts
+nothing, and it starts the engine's process, with `EngineProcess.start`, when
+a model on it opens:
+
+```swift
+let record = ProcessRecord(url: supportFolder.appending(path: "engine-processes.json"))
+await record.waitForEarlierProcesses(grace: .seconds(30))
+let engines = descriptions.map { description in
+    ProcessEngine(description) {
+        try EngineProcess.start(
+            executable: engineExecutable, arguments: [description.name], record: record)
+    }
+}
+let server = EngineServer(engines: engines, version: "1.0")
+```
+
+When an engine's process ends, a request that hadn't produced anything runs
+again on the model reopened in a new process. One that had fails with
+`engineProcessEnded`, only once the process has exited; one still running a
+few seconds after its pipe ended is ended. The next request for a model the
+process had open opens it in a new process, which starts only once the old
+one has exited. After three crashes in a row while a model is in use, the
+engine stops opening it (`RemoteEngineError.stoppedAfterCrashes`) until the
+server restarts. `ProcessRecord` lets a server that starts after another one
+crashed wait for that one's engine processes to exit first.
+
+The engine app in [`EngineApp/`](EngineApp/README.md) serves its engines this
+way.
+
 ## Licence note
 
 EngineRouter has no licence file yet; until one is added, all rights are

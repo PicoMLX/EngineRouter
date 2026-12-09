@@ -50,15 +50,17 @@ public func codeSigningRequirement(team: String, appStoreIdentifiers: [String] =
 }
 
 /// What a server says about one of its engines, when a client connects.
-struct RemoteEngineDescription: Codable, Equatable, Sendable {
-    var name: String
-    var buildInfo: EngineBuildInfo?
-    var modelSupport: EngineModelSupport?
-    var samplingSettings: Set<SamplingSetting>
-    var isExclusive: Bool
-    var acceptsMemoryLimit: Bool
+public struct RemoteEngineDescription: Codable, Equatable, Sendable {
+    public var name: String
+    public var buildInfo: EngineBuildInfo?
+    public var modelSupport: EngineModelSupport?
+    public var samplingSettings: Set<SamplingSetting>
+    public var isExclusive: Bool
+    public var acceptsMemoryLimit: Bool
 
-    init(_ engine: any InferenceEngine) {
+    /// What `engine` reports about itself. A ``ProcessEngine`` takes this
+    /// from a record, so nothing loads the engine to list it.
+    public init(_ engine: any InferenceEngine) {
         name = engine.name
         buildInfo = engine.buildInfo
         modelSupport = engine.modelSupport
