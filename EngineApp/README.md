@@ -14,7 +14,8 @@ One executable plays every part (`App/main.swift`):
 - **The app.** Opening it adds the launch agent with
   `SMAppService.agent(plistName:)`. macOS tells the person a background item
   was added; nothing needs their approval. They can turn it off in
-  System Settings → Login Items, which the window then shows.
+  System Settings → Login Items, which the window then shows. macOS reports
+  an agent that was never added as not found, so the app adds it then too.
 - **The agent** (`--agent`). launchd starts it when Pico looks up its Mach
   service, `group.com.starlingprotocol.pico.engines`. It serves Pico one
   `ProcessEngine` for each engine the build carries, through

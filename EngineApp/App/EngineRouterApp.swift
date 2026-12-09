@@ -45,7 +45,10 @@ struct AgentView: View {
         .formStyle(.grouped)
         .frame(width: 440)
         .task {
-            if status == .notRegistered { change(add: true) }
+            // macOS reports an agent never added as `.notFound`, not
+            // `.notRegistered`; a plist really missing fails the add, which
+            // the window shows.
+            if status == .notRegistered || status == .notFound { change(add: true) }
         }
     }
 
@@ -67,8 +70,7 @@ struct AgentView: View {
         switch status {
         case .enabled: "On: starts when Pico asks for an engine"
         case .requiresApproval: "Off in System Settings → Login Items"
-        case .notRegistered: "Not added"
-        case .notFound: "Not found in this app"
+        case .notRegistered, .notFound: "Not added"
         @unknown default: "Unknown"
         }
     }
