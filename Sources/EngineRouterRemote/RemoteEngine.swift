@@ -153,8 +153,14 @@ public struct RemoteEngine: InferenceEngine {
     }
 
     public func canServe(_ model: EngineModel) async -> Bool {
-        guard case .bool(let serves)? = try? await session.call(.canServe(engine: name, model: model)) else {
-            return false
+        (try? await canServeRemote(model)) ?? false
+    }
+
+    /// What ``canServe(_:)`` asks, failing instead of answering `false` when
+    /// the connection ends, for a caller that tries again.
+    func canServeRemote(_ model: EngineModel) async throws -> Bool {
+        guard case .bool(let serves) = try await session.call(.canServe(engine: name, model: model)) else {
+            throw RemoteEngineError.malformedReply
         }
         return serves
     }
@@ -172,12 +178,17 @@ public struct RemoteEngine: InferenceEngine {
     }
 
     public func open(_ model: EngineModel, memoryLimit: Int?) async throws -> any LoadedModel {
+        let (loaded, isChat) = try await openRemote(model, memoryLimit: memoryLimit)
+        return isChat ? RemoteChatModel(loaded: loaded) : loaded
+    }
+
+    /// Opens `model` and says whether it lays out its own prompts.
+    func openRemote(_ model: EngineModel, memoryLimit: Int?) async throws -> (model: RemoteModel, isChat: Bool) {
         let reply = try await session.call(.open(engine: name, model: model, memoryLimit: memoryLimit))
         guard case .opened(let handle, let acceptsStopTokens, let isChat) = reply else {
             throw RemoteEngineError.malformedReply
         }
-        let loaded = RemoteModel(session: session, handle: handle, acceptsStopTokens: acceptsStopTokens)
-        return isChat ? RemoteChatModel(loaded: loaded) : loaded
+        return (RemoteModel(session: session, handle: handle, acceptsStopTokens: acceptsStopTokens), isChat)
     }
 
     private func number(_ call: RemoteRequest.Call) async throws -> Int {
@@ -235,7 +246,13 @@ struct RemoteModel: LoadedModel {
     /// Returns once the process has closed the model and freed its memory, or
     /// has ended.
     func close() async {
-        _ = try? await session.call(.close(model: handle))
+        try? await closeInProcess()
+    }
+
+    /// Closes the model, and throws ``RemoteEngineError/disconnected`` when
+    /// the process's pipe ended first.
+    func closeInProcess() async throws {
+        _ = try await session.call(.close(model: handle))
     }
 }
 
@@ -476,9 +493,14 @@ public enum RemoteEngineError: Error, Codable, Equatable, CustomStringConvertibl
     ///
     /// The server reports this when its own engine fails with
     /// ``disconnected``. An engine that stands for a process the server
-    /// started reports that only once the process has exited, since its pipe
-    /// can close first; the memory isn't free until then.
+    /// started, as a ``ProcessEngine`` does, reports that only once the
+    /// process has exited, since its pipe can close first; the memory isn't
+    /// free until then.
     case engineProcessEnded
+    /// The engine's process ended three times in a row while this model, named
+    /// by its ID, was in use, so the engine doesn't open it again. A
+    /// ``ProcessEngine`` keeps this until the agent that serves it restarts.
+    case stoppedAfterCrashes(String)
 
     public var description: String {
         switch self {
@@ -491,6 +513,9 @@ public enum RemoteEngineError: Error, Codable, Equatable, CustomStringConvertibl
         case .malformedReply: "The engines' process sent an answer this app can't read."
         case .disconnected: "The engines' process has ended."
         case .engineProcessEnded: "The engine's process has ended. Its models have closed."
+        case .stoppedAfterCrashes(let model):
+            "The engine's process ended three times in a row while it ran \(model), so the engine won't open "
+                + "\(model) again until the engine app restarts."
         }
     }
 }

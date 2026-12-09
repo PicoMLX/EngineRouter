@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Not sandboxed: the agent starts a process for each engine.
+
+	     In Pico's app group, so the agent's Mach service can be named under it (a sandboxed Pico
+	     looks up only names that start with one of its groups) and the engines read the models in
+	     the group's container. A group. identifier is registered, so the provisioning profile
+	     must list it; with automatic signing Xcode registers it and creates the profile. -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.starlingprotocol.pico</string>
+	</array>
+</dict>
+</plist>
