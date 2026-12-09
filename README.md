@@ -512,6 +512,12 @@ and the parent connects with `RemoteEngines.connect(app:toServer:fromServer:)`.
   holds memory.
   `RemoteEngineError.disconnected` means the app's own connection ended, and
   its models there are still closing.
+- **A connection going down.** `RemoteEngines.isConnected` says whether the
+  connection is up, and `disconnected()` returns once it isn't. An app that
+  keeps a memory account holds a model's memory past a close that returned
+  only because the connection was down, until `waitForClosingModels()`
+  returns on its next connection. The wait for `disconnected()` holds the
+  connection, so cancel it when letting the engines go.
 - **Signatures.** Each side requires the other's signature.
   `codeSigningRequirement(team:appStoreIdentifiers:)` accepts the team's
   Apple Development and Developer ID certificates. Apple re-signs App Store

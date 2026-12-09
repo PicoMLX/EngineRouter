@@ -446,6 +446,50 @@ struct RemoteEngineTests {
         await #expect(throws: RemoteEngineError.disconnected) { _ = try await remote.loadBytes(model) }
     }
 
+    @Test("An app hears that its connection is down when the other process ends, and not before")
+    func anAppHearsTheConnectionGoDown() async throws {
+        let server = HandDrivenServer()
+        let connecting = Task {
+            try await RemoteEngines.connect(app: "server", toServer: server.toServer, fromServer: server.fromServer)
+        }
+        let hello = try #require(await server.next())
+        server.answer(hello.id, .hello(
+            contractVersion: RemoteContract.contractVersion, version: "1", engines: [], closingModels: []))
+        let remote = try await connecting.value
+        #expect(remote.isConnected)
+        let heard = Mutex(false)
+        let waiting = Task {
+            await remote.disconnected()
+            heard.withLock { $0 = true }
+        }
+        try await Self.giveTimeToReturnEarly()
+        #expect(!heard.withLock { $0 })
+
+        server.end()
+        await waiting.value
+        #expect(!remote.isConnected)
+        // Once down, a new wait returns at once.
+        await remote.disconnected()
+    }
+
+    @Test("Cancelling the wait for the connection to go down returns, and the connection stays up")
+    func cancellingTheWaitReturns() async throws {
+        let server = HandDrivenServer()
+        let connecting = Task {
+            try await RemoteEngines.connect(app: "server", toServer: server.toServer, fromServer: server.fromServer)
+        }
+        let hello = try #require(await server.next())
+        server.answer(hello.id, .hello(
+            contractVersion: RemoteContract.contractVersion, version: "1", engines: [], closingModels: []))
+        let remote = try await connecting.value
+        let waiting = Task { await remote.disconnected() }
+        try await Self.giveTimeToReturnEarly()
+        waiting.cancel()
+        await waiting.value
+        #expect(remote.isConnected)
+        server.end()
+    }
+
     @Test("When an engine's own process ends behind the server, the app hears that the engine's process ended, and its connection stays up")
     func anEnginesProcessEndsBehindTheServer() async throws {
         // The engine's process, which the agent reaches over pipes.

@@ -122,6 +122,19 @@ public struct RemoteEngines: Sendable {
         self.session = session
     }
 
+    /// Whether the connection to the engines' process is up. Once it is
+    /// down, every request fails with ``RemoteEngineError/disconnected``, and
+    /// the models this app opened there are closing: their memory is free
+    /// once ``waitForClosingModels()`` returns on a new connection.
+    public var isConnected: Bool { session.isConnected }
+
+    /// Returns once the connection is down, or once the task waiting is
+    /// cancelled. The wait holds these engines, and with them the
+    /// connection, so cancel it when letting them go.
+    public func disconnected() async {
+        await session.disconnected()
+    }
+
     /// Returns once every model in ``closingModels`` has closed and its
     /// memory is free.
     public func waitForClosingModels() async throws {
@@ -304,6 +317,12 @@ final class RemoteSession: Sendable {
         try await connection.call(call)
     }
 
+    var isConnected: Bool { connection.isOpen }
+
+    func disconnected() async {
+        await connection.ended()
+    }
+
     /// The stream keeps the session until it ends, so a stream outlives the
     /// engine and model it came from.
     func stream<Event: Sendable>(
@@ -327,6 +346,9 @@ final class RemoteConnection: Sendable {
         var waiters: [UInt64: Waiter] = [:]
         /// Set once the server's side of the pipe has ended.
         var isClosed = false
+        /// Callers of ``ended()``, each under a number of its own.
+        var endWaiters: [UInt64: CheckedContinuation<Void, Never>] = [:]
+        var nextEndWaiter: UInt64 = 1
     }
 
     private let writer: FrameWriter
@@ -450,14 +472,41 @@ final class RemoteConnection: Sendable {
         finish(state.withLock { $0.waiters.removeValue(forKey: id) }.map { [$0] } ?? [], with: error)
     }
 
+    var isOpen: Bool { !state.withLock { $0.isClosed } }
+
+    /// Returns once the server's side of the pipe has ended, or once the
+    /// calling task is cancelled.
+    func ended() async {
+        let id = state.withLock { state in
+            defer { state.nextEndWaiter += 1 }
+            return state.nextEndWaiter
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let waits = state.withLock { state in
+                    guard !state.isClosed, !Task.isCancelled else { return false }
+                    state.endWaiters[id] = continuation
+                    return true
+                }
+                if !waits { continuation.resume() }
+            }
+        } onCancel: {
+            state.withLock { $0.endWaiters.removeValue(forKey: id) }?.resume()
+        }
+    }
+
     /// The server is gone: every request in flight fails, and so does every later one.
     private func end() {
-        let waiters = state.withLock { state in
+        let (waiters, endWaiters) = state.withLock { state in
             state.isClosed = true
-            defer { state.waiters = [:] }
-            return Array(state.waiters.values)
+            defer {
+                state.waiters = [:]
+                state.endWaiters = [:]
+            }
+            return (Array(state.waiters.values), Array(state.endWaiters.values))
         }
         finish(waiters, with: RemoteEngineError.disconnected)
+        for waiter in endWaiters { waiter.resume() }
     }
 
     private func finish(_ waiters: [Waiter], with error: any Error) {
