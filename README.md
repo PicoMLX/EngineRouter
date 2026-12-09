@@ -492,14 +492,17 @@ and the parent connects with `RemoteEngines.connect(app:toServer:fromServer:)`.
   waiting.
 - **One app at a time.** Each app keeps its own account of memory, so a
   server serves one app. Another gets `RemoteEngineError.heldByAnotherApp`
-  until the first has no connection left and every model it opened has
-  closed. An app that connects again finds the models its earlier connection
-  left, still closing, in `closingModels`, and `waitForClosingModels()`
-  returns once they have closed.
+  until the first has no connection left and every model it opened, or was
+  opening, has closed. An app that connects again finds the models its
+  earlier connection left, still opening or closing, in `closingModels`, and
+  `waitForClosingModels()` returns once they have closed.
 - **Closing.** A remote model's `close()` returns once the engine has closed
-  it and freed its memory, or the process has ended. Letting go of every
-  remote engine and model ends the connection, and the server closes that
-  connection's models.
+  it and freed its memory, or the process has ended, whichever caller closes
+  it first. Letting go of every remote engine, model and stream ends the
+  connection, and the server closes that connection's models; a stream keeps
+  the connection until it ends.
+- **Names.** A server serves, and announces, only the first engine of a
+  name.
 - **An engine's process ending.** A server can serve engines that run in
   processes of their own, such as `RemoteEngine`s it reached itself. When one
   of those processes ends, the app's requests on that engine fail with

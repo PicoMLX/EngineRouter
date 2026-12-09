@@ -287,10 +287,12 @@ final class RemoteSession: Sendable {
         try await connection.call(call)
     }
 
+    /// The stream keeps the session until it ends, so a stream outlives the
+    /// engine and model it came from.
     func stream<Event: Sendable>(
         _ call: RemoteRequest.Call, _ event: @escaping @Sendable (RemoteReply.Result) -> Event?
     ) -> AsyncThrowingStream<Event, any Error> {
-        connection.stream(call, event)
+        connection.stream(call, keeping: self, event)
     }
 }
 
@@ -343,9 +345,11 @@ final class RemoteConnection: Sendable {
 
     /// Starts a request that streams. `event` reads an answer as one of the
     /// stream's events, or returns `nil` for an answer that isn't one.
-    /// Ending the stream early cancels the request.
+    /// Ending the stream early cancels the request. The stream holds `owner`
+    /// until it ends.
     func stream<Event: Sendable>(
-        _ call: RemoteRequest.Call, _ event: @escaping @Sendable (RemoteReply.Result) -> Event?
+        _ call: RemoteRequest.Call, keeping owner: some AnyObject & Sendable,
+        _ event: @escaping @Sendable (RemoteReply.Result) -> Event?
     ) -> AsyncThrowingStream<Event, any Error> {
         let (events, continuation) = AsyncThrowingStream<Event, any Error>.makeStream()
         let deliver: @Sendable (Result<RemoteReply, any Error>) -> Void = { answer in
@@ -366,7 +370,9 @@ final class RemoteConnection: Sendable {
             continuation.finish(throwing: RemoteEngineError.disconnected)
             return events
         }
+        // Runs once the stream ends, however it ends, and then lets go of `owner`.
         continuation.onTermination = { [weak self] termination in
+            withExtendedLifetime(owner) {}
             if case .cancelled = termination { self?.cancel(id) }
         }
         if !writer.send(RemoteRequest(id: id, call: call)) { fail(id, with: RemoteEngineError.disconnected) }

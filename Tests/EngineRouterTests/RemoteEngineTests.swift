@@ -35,6 +35,21 @@ struct RemoteEngineTests {
         #expect(engines[1].samplingSettings.isEmpty && !engines[1].isExclusive && !engines[1].acceptsMemoryLimit)
     }
 
+    @Test("Of engines with the same name, the first is the one announced, and the one that serves")
+    func theFirstEngineOfANameIsAnnounced() async throws {
+        let first = StubEngine(name: "a", isExclusive: true)
+        let second = StubEngine(name: "a", acceptsMemoryLimit: true)
+        let engines = try await Self.served([first, second, StubEngine(name: "b")])
+
+        #expect(engines.map(\.name) == ["a", "b"])
+        #expect(engines[0].isExclusive)
+        #expect(!engines[0].acceptsMemoryLimit)
+        let loaded = try await engines[0].open(model, memoryLimit: 500)
+        #expect(first.log.openedWithLimit == ["a-one": 500])
+        #expect(second.log.openedWithLimit.isEmpty)
+        await loaded.close()
+    }
+
     /// The contract tests' engines, each with what it does wrong, if anything.
     static let contractEngines: [StubEngine] = [
         StubEngine(name: "a"),
@@ -159,6 +174,26 @@ struct RemoteEngineTests {
         #expect(await closing.value == ["a-one"])
     }
 
+    @Test("A second close of a remote model returns once the engine has closed it, as the first does")
+    func aSecondCloseWaitsForTheFirst() async throws {
+        let gate = StubEngine.Gate()
+        let engine = StubEngine(name: "a", closeGate: gate)
+        let loaded = try await Self.served([engine])[0].open(model)
+        let first = Task { await loaded.close() }
+        await engine.log.waitForCloseStart()
+        let returned = Mutex(false)
+        let second = Task {
+            await loaded.close()
+            returned.withLock { $0 = true }
+        }
+        try await Self.giveTimeToReturnEarly()
+        #expect(!returned.withLock { $0 })
+        gate.open()
+        await first.value
+        await second.value
+        #expect(engine.log.closed == ["a-one"])
+    }
+
     @Test("A model opens in the other process with the memory limit the router gives, and the engine's sizes come back")
     func theMemoryLimitAndSizesCross() async throws {
         let engine = StubEngine(name: "a", acceptsMemoryLimit: true, loadBytes: 100, minimumMemoryLimit: 300)
@@ -187,6 +222,26 @@ struct RemoteEngineTests {
         // The consumer stopped reading after the first token, which ends the stream early.
         await engine.log.waitForCancellation()
         await loaded.close()
+    }
+
+    @Test("A remote stream runs to its end after the app lets go of the engine and model it came from, and then the model closes")
+    func aStreamOutlivesItsModel() async throws {
+        let hold = StubEngine.Gate()
+        let engine = StubEngine(name: "a", holdsAfterFirstToken: hold)
+        let stream: AsyncThrowingStream<EngineEvent, any Error>
+        do {
+            let loaded = try await Self.served([engine])[0].open(model)
+            stream = loaded.generate(EngineRequest(promptTokens: [1]))
+        }
+        var events = stream.makeAsyncIterator()
+        #expect(try await events.next() == .tokens([1]))
+        // The app holds nothing but the stream, long enough for its connection to end if it would.
+        try await Self.giveTimeToReturnEarly()
+        hold.open()
+        var rest: [EngineEvent] = []
+        while let event = try await events.next() { rest.append(event) }
+        #expect(rest.map { if case .finished = $0 { true } else { false } }.last == true)
+        await engine.log.waitForCloseStart()
     }
 
     @Test("When the app lets go of its remote engines and models, the other process closes the models")
@@ -244,6 +299,38 @@ struct RemoteEngineTests {
             }
         }
         #expect(studio?.closingModels == [])
+    }
+
+    @Test("A model still opening when its app's connection ends counts as one of the app's closing models until it has opened and closed")
+    func aModelStillOpeningCountsAsClosing() async throws {
+        let opening = StubEngine.Gate()
+        let engine = StubEngine(name: "a", acceptsMemoryLimit: true, openGate: opening)
+        let server = EngineServer(engines: [engine], version: "1")
+        let client = HandDrivenClient(server)
+        client.send(RemoteRequest(id: 1, call: .hello(contractVersion: RemoteContract.contractVersion, app: "server")))
+        _ = await client.next()
+        client.send(RemoteRequest(id: 2, call: .open(engine: "a", model: model, memoryLimit: 500)))
+        await engine.log.waitForOpenStart()
+        client.end()
+
+        // Once the server has seen the first connection go, the app finds the model among its closing ones.
+        let closing = [ClosingModel(engine: "a", model: model, memoryLimit: 500)]
+        var again = try await Self.connect(to: server, app: "server")
+        for _ in 0..<100 where again.closingModels != closing {
+            try await Task.sleep(for: .milliseconds(20))
+            again = try await Self.connect(to: server, app: "server")
+        }
+        #expect(again.closingModels == closing)
+        let returned = Mutex(false)
+        let waiting = Task { [again] in
+            try await again.waitForClosingModels()
+            returned.withLock { $0 = true }
+            return engine.log.closed
+        }
+        try await Self.giveTimeToReturnEarly()
+        #expect(!returned.withLock { $0 })
+        opening.open()
+        #expect(try await waiting.value == ["a-one"])
     }
 
     @Test("A model that lays out its own prompts stays one through a remote engine, and a token-level model stays token-level")
@@ -576,6 +663,11 @@ actor HandDrivenClient {
 
     nonisolated func write(_ json: String) {
         writeFrame(json, to: input)
+    }
+
+    /// Ends the pipe to the server, as a client that goes away does.
+    nonisolated func end() {
+        writer.close()
     }
 }
 

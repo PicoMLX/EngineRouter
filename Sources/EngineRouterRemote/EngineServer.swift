@@ -23,9 +23,11 @@ public actor EngineServer {
         let engine: String
         let model: EngineModel
         let memoryLimit: Int?
-        let loaded: any LoadedModel
-        /// Set once the model has begun to close. It takes no more requests.
-        var isClosing = false
+        /// Nil while the engine opens the model.
+        var loaded: (any LoadedModel)?
+        /// Set once the model has begun to close. It takes no more requests,
+        /// and every close of it waits for this one.
+        var closing: Task<Void, Never>?
     }
 
     private struct ClosingWaiter {
@@ -46,12 +48,18 @@ public actor EngineServer {
 
     /// - Parameters:
     ///   - engines: The engines to serve. A client names an engine by its
-    ///     name, so the first of a name serves it.
+    ///     name, so only the first of a name is served, and announced.
     ///   - version: The version of the app that serves them, which clients
     ///     can show.
     public init(engines: [any InferenceEngine], version: String) {
-        self.engines = Dictionary(engines.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-        descriptions = engines.map(RemoteEngineDescription.init)
+        var served: [String: any InferenceEngine] = [:]
+        var descriptions: [RemoteEngineDescription] = []
+        for engine in engines where served[engine.name] == nil {
+            served[engine.name] = engine
+            descriptions.append(RemoteEngineDescription(engine))
+        }
+        self.engines = served
+        self.descriptions = descriptions
         self.version = version
     }
 
@@ -103,30 +111,42 @@ public actor EngineServer {
         models.values.filter { $0.app == app && $0.session != session && sessions[$0.session] == nil }
     }
 
-    func add(
-        _ loaded: any LoadedModel, session: Int, app: String, engine: String, model: EngineModel, memoryLimit: Int?
-    ) -> Int {
+    /// Counts a model the engine is about to open, and returns its number.
+    /// From now until it fails to open or has closed, it holds the server for
+    /// its app, even after the session ends: the engine may already be taking
+    /// memory for it.
+    func beginOpen(session: Int, app: String, engine: String, model: EngineModel, memoryLimit: Int?) -> Int {
         let handle = nextHandle
         nextHandle += 1
-        models[handle] = OpenModel(
-            session: session, app: app, engine: engine, model: model, memoryLimit: memoryLimit, loaded: loaded)
+        models[handle] = OpenModel(session: session, app: app, engine: engine, model: model, memoryLimit: memoryLimit)
         return handle
+    }
+
+    func opened(_ handle: Int, _ loaded: any LoadedModel) {
+        models[handle]?.loaded = loaded
     }
 
     /// The model `handle` names, if `session` opened it and it isn't closing.
     func model(_ handle: Int, session: Int) -> (any LoadedModel)? {
-        guard let open = models[handle], open.session == session, !open.isClosing else { return nil }
+        guard let open = models[handle], open.session == session, open.closing == nil else { return nil }
         return open.loaded
     }
 
-    /// Marks the model closing and returns it, for the session that opened it.
-    func beginClose(_ handle: Int, session: Int) -> (any LoadedModel)? {
-        guard let loaded = model(handle, session: session) else { return nil }
-        models[handle]?.isClosing = true
-        return loaded
+    /// Starts closing the model, for the session that opened it, and returns
+    /// the close, which ends once the model's memory is free. A model already
+    /// closing returns the close under way.
+    func beginClose(_ handle: Int, session: Int) -> Task<Void, Never>? {
+        guard let open = models[handle], open.session == session, let loaded = open.loaded else { return nil }
+        if let closing = open.closing { return closing }
+        let closing = Task {
+            await loaded.close()
+            closed(handle)
+        }
+        models[handle]?.closing = closing
+        return closing
     }
 
-    /// The model has closed and its memory is free.
+    /// The model has closed, or failed to open, and its memory is free.
     func closed(_ handle: Int) {
         models[handle] = nil
         closingWaiters.removeAll { waiter in
@@ -156,11 +176,9 @@ public actor EngineServer {
         }
     }
 
-    /// Marks every model the session still has open as closing, and returns them.
-    func takeModels(of session: Int) -> [(handle: Int, loaded: any LoadedModel)] {
-        let open = models.filter { $0.value.session == session && !$0.value.isClosing }
-        for handle in open.keys { models[handle]?.isClosing = true }
-        return open.map { ($0.key, $0.value.loaded) }
+    /// Starts closing every model the session opened, and returns the closes.
+    func closeModels(of session: Int) -> [Task<Void, Never>] {
+        models.filter { $0.value.session == session }.keys.compactMap { beginClose($0, session: session) }
     }
 }
 
@@ -254,11 +272,23 @@ actor ServerSession {
         case .minimumMemoryLimit(let name, let model):
             run(id, engine: name) { .number(try await $0.minimumMemoryLimit(model)) }
         case .open(let name, let model, let memoryLimit):
-            run(id, engine: name) { engine in
-                let loaded = try await engine.open(model, memoryLimit: memoryLimit)
-                let handle = await server.add(
-                    loaded, session: session, app: app, engine: name, model: model, memoryLimit: memoryLimit)
-                return .opened(model: handle, acceptsStopTokens: loaded.acceptsStopTokens, isChat: loaded is any ChatModel)
+            guard let engine = server.engines[name] else {
+                return reply(id, .failure(.message(ServerError.unknownEngine(name).description)))
+            }
+            // Counted before the session takes its next request, so it holds
+            // the server even if the session ends while the engine opens it.
+            let handle = await server.beginOpen(
+                session: session, app: app, engine: name, model: model, memoryLimit: memoryLimit)
+            run(id) {
+                do {
+                    let loaded = try await engine.open(model, memoryLimit: memoryLimit)
+                    await server.opened(handle, loaded)
+                    return .opened(
+                        model: handle, acceptsStopTokens: loaded.acceptsStopTokens, isChat: loaded is any ChatModel)
+                } catch {
+                    await server.closed(handle)
+                    throw error
+                }
             }
         case .tokenize(let handle, let text):
             await run(id, model: handle) { .tokens(try await $0.tokenize(text)) }
@@ -288,13 +318,13 @@ actor ServerSession {
             await run(id, model: handle) { .number(await $0.trim(toFree: bytes)) }
         case .close(let handle):
             // The number stops naming the model at once, so a later request
-            // fails as one on a closed model does.
-            guard let loaded = await server.beginClose(handle, session: session) else {
+            // fails as one on a closed model does. A second close of it
+            // returns when the first does.
+            guard let closing = await server.beginClose(handle, session: session) else {
                 return reply(id, .failure(.message(ServerError.unknownModel(handle).description)))
             }
             run(id) {
-                await loaded.close()
-                await server.closed(handle)
+                await closing.value
                 return .done
             }
         }
@@ -305,10 +335,7 @@ actor ServerSession {
         await server.endSession(id)
         for task in streams.values { task.cancel() }
         for task in Array(running.values) { await task.value }
-        for (handle, loaded) in await server.takeModels(of: id) {
-            await loaded.close()
-            await server.closed(handle)
-        }
+        for closing in await server.closeModels(of: id) { await closing.value }
     }
 
     private func reply(_ id: UInt64, _ result: RemoteReply.Result) {

@@ -19,6 +19,10 @@ struct StubEngine: InferenceEngine {
     var tokens: [Int] = [1, 2, 3]
     /// When set, a request waits here after its first token until cancelled.
     var stallsAfterFirstToken = false
+    /// When set, a request waits here after its first token, then goes on.
+    var holdsAfterFirstToken: Gate?
+    /// When set, `open` waits here before it returns the model.
+    var openGate: Gate?
     /// When set, `close` waits here before the model lets go.
     var closeGate: Gate?
     /// Faults for the contract tests to catch.
@@ -55,6 +59,7 @@ struct StubEngine: InferenceEngine {
 
     func open(_ model: EngineModel, memoryLimit: Int?) async throws -> any LoadedModel {
         log.opened(model.id, memoryLimit: memoryLimit)
+        await openGate?.wait()
         return try await open(model)
     }
 
@@ -66,10 +71,13 @@ struct StubEngine: InferenceEngine {
         private let cancellationSignal: AsyncStream<Void>.Continuation
         private let closeStarts: AsyncStream<Void>
         private let closeStartSignal: AsyncStream<Void>.Continuation
+        private let openStarts: AsyncStream<Void>
+        private let openStartSignal: AsyncStream<Void>.Continuation
 
         init() {
             (cancellations, cancellationSignal) = AsyncStream.makeStream()
             (closeStarts, closeStartSignal) = AsyncStream.makeStream()
+            (openStarts, openStartSignal) = AsyncStream.makeStream()
         }
 
         /// The unseeded requests running on an engine that `sharesOneRandomState`.
@@ -97,7 +105,15 @@ struct StubEngine: InferenceEngine {
         /// The limit each model was last opened with, by model ID.
         var openedWithLimit: [String: Int?] { limits.withLock { $0 } }
 
-        func opened(_ id: String, memoryLimit: Int?) { limits.withLock { $0[id] = memoryLimit } }
+        func opened(_ id: String, memoryLimit: Int?) {
+            limits.withLock { $0[id] = memoryLimit }
+            openStartSignal.yield()
+        }
+
+        /// Returns once a model has entered `open`.
+        func waitForOpenStart() async {
+            for await _ in openStarts { return }
+        }
 
         func close(_ id: String) { state.withLock { $0.closed.append(id) } }
         func trim(_ bytes: Int) { state.withLock { $0.trimmed += bytes } }
@@ -180,11 +196,13 @@ final class StubModel: LoadedModel {
         }
         let (produced, stopToken) = reply(to: request, randomFirst: besideAnother && request.seed != nil)
         let stalls = engine.stallsAfterFirstToken
+        let holds = engine.holdsAfterFirstToken
         let log = engine.log
         let task = Task {
             for (index, token) in produced.enumerated() {
                 continuation.yield(.tokens([token]))
                 if index == 0, let runsUntilTheNextRequest { await runsUntilTheNextRequest.wait() }
+                if index == 0, let holds { await holds.wait() }
                 if stalls, index == 0 {
                     // Sleeps until the consumer goes away.
                     try? await Task.sleep(for: .seconds(3600))
