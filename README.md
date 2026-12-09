@@ -550,8 +550,9 @@ again on the model reopened in a new process. One that had fails with
 few seconds after its pipe ended is ended. The next request for a model the
 process had open opens it in a new process, which starts only once the old
 one has exited. After three crashes in a row while a model is in use, the
-engine stops opening it (`RemoteEngineError.stoppedAfterCrashes`) until the
-server restarts. `ProcessRecord` lets a server that starts after another one
+engine stops opening it (`RemoteEngineError.stoppedAfterCrashes`) until an
+app resets the count (`RemoteEngine.resetCrashCount(of:)`) or the server
+restarts. `ProcessRecord` lets a server that starts after another one
 crashed wait for that one's engine processes to exit first.
 
 The engine app in [`EngineApp/`](EngineApp/README.md) serves its engines this

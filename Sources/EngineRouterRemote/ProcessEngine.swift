@@ -26,8 +26,9 @@ import Foundation
 ///   in two.
 /// - Once processes have ended three times in a row while a model was in
 ///   use, the engine doesn't open that model again
-///   (``RemoteEngineError/stoppedAfterCrashes(_:)``). A request on the model
-///   that runs to its end starts the count again.
+///   (``RemoteEngineError/stoppedAfterCrashes(_:)``) until an app resets the
+///   count (``RemoteEngine/resetCrashCount(of:)``). A request on the model
+///   that runs to its end starts the count again too.
 public struct ProcessEngine: InferenceEngine {
     private let description: RemoteEngineDescription
     private let runner: ProcessRunner
@@ -56,6 +57,13 @@ public struct ProcessEngine: InferenceEngine {
     ) {
         self.description = description
         runner = ProcessRunner(engine: description.name, exitGrace: exitGrace, start: start)
+    }
+
+    /// Lets the engine open `model` again after it stopped with
+    /// ``RemoteEngineError/stoppedAfterCrashes(_:)``. Its next open, or the
+    /// next request on it, opens it in a new process.
+    func resetCrashCount(of model: EngineModel) async {
+        await runner.resetCrashCount(of: model)
     }
 
     public func canServe(_ model: EngineModel) async -> Bool {
@@ -465,6 +473,10 @@ actor ProcessRunner {
     private func endUse(_ model: EngineModel) {
         inUse[model, default: 1] -= 1
         if inUse[model] == 0 { inUse[model] = nil }
+    }
+
+    func resetCrashCount(of model: EngineModel) {
+        crashes[model] = nil
     }
 }
 #endif

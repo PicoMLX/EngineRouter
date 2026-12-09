@@ -271,6 +271,12 @@ actor ServerSession {
             run(id, engine: name) { .number(try await $0.loadBytes(model)) }
         case .minimumMemoryLimit(let name, let model):
             run(id, engine: name) { .number(try await $0.minimumMemoryLimit(model)) }
+        case .resetCrashCount(let name, let model):
+            run(id, engine: name) { engine in
+                // Only an engine that runs its models in a process of its own counts crashes.
+                await (engine as? ProcessEngine)?.resetCrashCount(of: model)
+                return .done
+            }
         case .open(let name, let model, let memoryLimit):
             guard let engine = server.engines[name] else {
                 return reply(id, .failure(.message(ServerError.unknownEngine(name).description)))
