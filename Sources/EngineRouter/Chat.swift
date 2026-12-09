@@ -18,7 +18,7 @@ public protocol ChatModel: LoadedModel {
     func countPromptTokens(_ request: ChatRequest) async throws -> Int
 }
 
-public struct ChatRequest: Sendable, Equatable {
+public struct ChatRequest: Codable, Sendable, Equatable {
     public var messages: [ChatMessage]
     public var tools: [ChatTool]
     public var toolChoice: ChatToolChoice
@@ -49,8 +49,8 @@ public struct ChatRequest: Sendable, Equatable {
     }
 }
 
-public struct ChatMessage: Sendable, Equatable {
-    public enum Role: String, Sendable, Equatable {
+public struct ChatMessage: Codable, Sendable, Equatable {
+    public enum Role: String, Codable, Sendable, Equatable {
         case system, user, assistant, tool
     }
 
@@ -76,7 +76,7 @@ public struct ChatMessage: Sendable, Equatable {
 }
 
 /// A function the model may call.
-public struct ChatTool: Sendable, Equatable {
+public struct ChatTool: Codable, Sendable, Equatable {
     public var name: String
     public var description: String?
     /// The JSON schema of the function's arguments, as JSON text.
@@ -89,7 +89,7 @@ public struct ChatTool: Sendable, Equatable {
     }
 }
 
-public enum ChatToolChoice: Sendable, Equatable {
+public enum ChatToolChoice: Codable, Sendable, Equatable {
     case auto
     case none
     /// The model must call one of the tools. Not every engine can hold a model to it.
@@ -97,7 +97,7 @@ public enum ChatToolChoice: Sendable, Equatable {
     case function(String)
 }
 
-public struct ChatToolCall: Sendable, Equatable {
+public struct ChatToolCall: Codable, Sendable, Equatable {
     public var id: String
     public var name: String
     /// The arguments, as JSON text.
@@ -110,7 +110,7 @@ public struct ChatToolCall: Sendable, Equatable {
     }
 }
 
-public enum ChatEvent: Sendable, Equatable {
+public enum ChatEvent: Codable, Sendable, Equatable {
     case reasoning(String)
     case text(String)
     /// A complete call, arriving once the model has finished writing it.
@@ -124,8 +124,8 @@ public enum ChatEvent: Sendable, Equatable {
     case finished(ChatCompletion)
 }
 
-public struct ChatCompletion: Sendable, Equatable {
-    public enum Reason: Sendable, Equatable {
+public struct ChatCompletion: Codable, Sendable, Equatable {
+    public enum Reason: Codable, Sendable, Equatable {
         /// The model ended its turn.
         case stop
         /// The request's or the context's token limit was reached.

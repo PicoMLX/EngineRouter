@@ -13,7 +13,8 @@ routes each model to the engine that can serve it.
 ## Status
 
 Early. The engine interface, the chat-level interface, the router, and the
-MLX, Local Code, TensorFold, mlx-serve and vmlx adapters exist.
+MLX, Local Code, TensorFold, mlx-serve and vmlx adapters exist, and so does a
+client and server for engines in another process (`EngineRouterRemote`).
 
 ## Using it
 
@@ -445,6 +446,77 @@ ENGINEROUTER_VMLX_HELPER=/path/to/enginerouter-vmlx-helper \
 ENGINEROUTER_VMLX_MODEL_DIR=/path/to/model \
 swift test --filter VMLXLiveTests
 ```
+
+## Engines in another process
+
+`EngineRouterRemote` (macOS) reaches engines that run in another process,
+such as an engine app that ships apart from the app, or a helper it starts.
+That process serves its engines with `EngineServer`. The app connects with
+`RemoteEngines` and gives the router the `RemoteEngine`s it gets, as it would
+any other engine. They keep EngineRouter's contract: the contract checks pass
+and fail as they do in-process, and the router's errors arrive as themselves.
+
+In the app:
+
+```swift
+import EngineRouter
+import EngineRouterRemote
+
+let remote = try await RemoteEngines.connect(
+    machServiceName: "group.com.example.app.engines", app: "com.example.app",
+    codeSigningRequirement: codeSigningRequirement(team: "ABCDE12345"))
+let router = Router(engines: localEngines + remote.engines, memoryBudget: budget)
+```
+
+In the launch agent that serves them:
+
+```swift
+let server = EngineServer(engines: engines, version: "1.0")
+let delegate = EngineListener(
+    server: server,
+    codeSigningRequirement: codeSigningRequirement(
+        team: "ABCDE12345", appStoreIdentifiers: ["com.example.app"]))
+let listener = NSXPCListener(machServiceName: "group.com.example.app.engines")
+listener.delegate = delegate
+listener.resume()
+```
+
+A process that its parent starts serves over its standard input and output
+with `await server.serve(input: .standardInput, output: .standardOutput)`,
+and the parent connects with `RemoteEngines.connect(app:toServer:fromServer:)`.
+
+- **Versions.** The two sides exchange the version of their messages when
+  they connect, and `RemoteEngines.version` is the serving app's own
+  version. A side that gets a message it can't read answers with the version
+  it speaks, so the app throws `RemoteEngineError.incompatible` instead of
+  waiting.
+- **One app at a time.** Each app keeps its own account of memory, so a
+  server serves one app. Another gets `RemoteEngineError.heldByAnotherApp`
+  until the first has no connection left and every model it opened, or was
+  opening, has closed. An app that connects again finds the models its
+  earlier connection left, still opening or closing, in `closingModels`, and
+  `waitForClosingModels()` returns once they have closed.
+- **Closing.** A remote model's `close()` returns once the engine has closed
+  it and freed its memory, or the process has ended, whichever caller closes
+  it first. Letting go of every remote engine, model and stream ends the
+  connection, and the server closes that connection's models; a stream keeps
+  the connection until it ends.
+- **Names.** A server serves, and announces, only the first engine of a
+  name.
+- **An engine's process ending.** A server can serve engines that run in
+  processes of their own, such as `RemoteEngine`s it reached itself. When one
+  of those processes ends, the app's requests on that engine fail with
+  `RemoteEngineError.engineProcessEnded`, and its models there are gone. A
+  server that starts those processes should let its engine fail only once
+  the process has exited, since a pipe can close while the process still
+  holds memory.
+  `RemoteEngineError.disconnected` means the app's own connection ended, and
+  its models there are still closing.
+- **Signatures.** Each side requires the other's signature.
+  `codeSigningRequirement(team:appStoreIdentifiers:)` accepts the team's
+  Apple Development and Developer ID certificates. Apple re-signs App Store
+  builds with a certificate that doesn't name the team, so the side that
+  serves names the App Store bundle identifiers it accepts.
 
 ## Licence note
 
