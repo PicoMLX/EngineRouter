@@ -414,10 +414,10 @@ actor ProcessRunner {
             await close(loaded, generation: generation)
             throw Self.closedModel
         }
-        if ends[generation] == nil {
-            models[key]?.loaded = loaded
-            models[key]?.generation = generation
-        }
+        // Its process, even one whose pipe ended meanwhile: a close then
+        // waits for that process to exit, as `open` has it.
+        models[key]?.generation = generation
+        if ends[generation] == nil { models[key]?.loaded = loaded }
         return (loaded, generation)
     }
 

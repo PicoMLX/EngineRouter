@@ -145,6 +145,45 @@ struct ProcessEngineTests {
         #expect(launcher.count == 1)
     }
 
+    @Test("A model reopened in a process whose pipe ended as it opened closes only once that process has exited")
+    func aModelReopenedAsItsPipeEndsClosesOnceTheProcessExits() async throws {
+        let (opened, opening) = AsyncStream<Void>.makeStream()
+        let gate = StubEngine.Gate()
+        let launcher = Launcher { number in
+            number == 1 ? PausingEngine(tokens: []) : PausingEngine(tokens: [], opened: { _ in opening.yield() }, openGate: gate)
+        }
+        let engine = Self.engine(launcher, exitGrace: .seconds(30))
+        let loaded = try await engine.open(model, memoryLimit: 100)
+        launcher.process(1).crash()
+
+        // Reopens the model in a second process, which waits before it answers.
+        let reply = Task { try await loaded.tokenize("x") }
+        var opens = opened.makeAsyncIterator()
+        await opens.next()
+        // Another request finds the second process's pipe ended, and the
+        // engine starts waiting for it to exit, before the open's answer comes.
+        var exitWaits = launcher.process(2).exitWaits.makeAsyncIterator()
+        await exitWaits.next()
+        launcher.process(2).stopReading()
+        let sizing = Task { try await engine.loadBytes(model) }
+        await exitWaits.next()
+        gate.open()
+        try await RemoteEngineTests.giveTimeToReturnEarly()
+
+        let closed = Mutex(false)
+        let closing = Task {
+            await loaded.close()
+            closed.withLock { $0 = true }
+        }
+        try await RemoteEngineTests.giveTimeToReturnEarly()
+        #expect(!closed.withLock { $0 })
+
+        launcher.process(2).exit()
+        await closing.value
+        _ = try? await reply.value
+        _ = try? await sizing.value
+    }
+
     @Test("After processes end three times in a row while a model is in use the engine stops opening it, and a finished request starts the count again")
     func threeCrashesInARowStopTheModel() async throws {
         let (started, starting) = AsyncStream<Int>.makeStream()
@@ -343,6 +382,10 @@ final class FakeProcess: Sendable {
     private let killed = ExitSignal()
     /// Set once the server's side of the pipe has ended.
     private let inputEnded = ExitSignal()
+    /// Says each time something starts to wait for the process to exit: the
+    /// engine does once it starts the process, and again once it learns that
+    /// the process's pipe ended.
+    let exitWaits: AsyncStream<Void>
 
     var wasKilled: Bool { killed.hasSignalled }
 
@@ -353,10 +396,15 @@ final class FakeProcess: Sendable {
             input: FileHandle(fileDescriptor: requests[1], closeOnDealloc: true),
             output: FileHandle(fileDescriptor: answers[0], closeOnDealloc: true))
         self.sockets = sockets
+        let (exitWaits, waiting) = AsyncStream<Void>.makeStream()
+        self.exitWaits = exitWaits
         process = EngineProcess(
             toProcess: FileHandle(fileDescriptor: requests[0], closeOnDealloc: true),
             fromProcess: FileHandle(fileDescriptor: answers[1], closeOnDealloc: true),
-            exited: { [exited] in await exited.wait() },
+            exited: { [exited] in
+                waiting.yield()
+                await exited.wait()
+            },
             kill: { [exited, killed] in
                 killed.signal()
                 sockets.end()
@@ -388,6 +436,12 @@ final class FakeProcess: Sendable {
         exited.signal()
     }
 
+    /// The process stops reading: the pipe to it ends, so the next request
+    /// to it fails, while what it writes still arrives.
+    func stopReading() {
+        shutdown(process.toProcess.fileDescriptor, SHUT_WR)
+    }
+
     private static func socketPair() -> [Int32] {
         var pair: [Int32] = [0, 0]
         precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
@@ -408,14 +462,17 @@ final class ServerSockets: Sendable {
 
     /// Ends the pipe both ways. Shutting the sockets down, rather than
     /// closing them, keeps their numbers from being reused while the
-    /// server's threads still read.
+    /// server's threads still read. The output goes first, as a crashed
+    /// process writes nothing more: once its input ends, the server answers
+    /// each stream it was running with `.ended`, which the engine would take
+    /// as a stream that finished.
     func end() {
         guard !isEnded.withLock({ ended in
             defer { ended = true }
             return ended
         }) else { return }
-        shutdown(input.fileDescriptor, SHUT_RDWR)
         shutdown(output.fileDescriptor, SHUT_RDWR)
+        shutdown(input.fileDescriptor, SHUT_RDWR)
     }
 }
 
@@ -433,6 +490,8 @@ struct PausingEngine: InferenceEngine {
     var started: @Sendable () -> Void = {}
     /// Told each open's memory limit.
     var opened: @Sendable (Int?) -> Void = { _ in }
+    /// When set, `open` waits here, after telling `opened`.
+    var openGate: StubEngine.Gate?
     /// When set, `canServe` waits here, after telling `asked`.
     var canServeGate: StubEngine.Gate?
     var asked: @Sendable () -> Void = {}
@@ -450,6 +509,7 @@ struct PausingEngine: InferenceEngine {
 
     func open(_ model: EngineModel, memoryLimit: Int?) async throws -> any LoadedModel {
         opened(memoryLimit)
+        await openGate?.wait()
         return PausingModel(engine: self)
     }
 }
