@@ -503,7 +503,10 @@ and the parent connects with `RemoteEngines.connect(app:toServer:fromServer:)`.
 - **An engine's process ending.** A server can serve engines that run in
   processes of their own, such as `RemoteEngine`s it reached itself. When one
   of those processes ends, the app's requests on that engine fail with
-  `RemoteEngineError.engineProcessEnded`, and its models there are gone.
+  `RemoteEngineError.engineProcessEnded`, and its models there are gone. A
+  server that starts those processes should let its engine fail only once
+  the process has exited, since a pipe can close while the process still
+  holds memory.
   `RemoteEngineError.disconnected` means the app's own connection ended, and
   its models there are still closing.
 - **Signatures.** Each side requires the other's signature.

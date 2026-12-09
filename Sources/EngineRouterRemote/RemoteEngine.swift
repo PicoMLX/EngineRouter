@@ -465,7 +465,13 @@ public enum RemoteEngineError: Error, Codable, Equatable, CustomStringConvertibl
     case disconnected
     /// The connection is still up, but the process behind it that ran this
     /// engine has ended, as when an engine app's agent serves each engine
-    /// from a process of its own. The engine's models there are gone.
+    /// from a process of its own. The engine's models there are gone, and
+    /// their memory is free.
+    ///
+    /// The server reports this when its own engine fails with
+    /// ``disconnected``. An engine that stands for a process the server
+    /// started reports that only once the process has exited, since its pipe
+    /// can close first; the memory isn't free until then.
     case engineProcessEnded
 
     public var description: String {
