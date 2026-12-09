@@ -44,6 +44,13 @@ let package = Package(
             name: "EngineRouterMLX",
             targets: ["EngineRouterMLX"]
         ),
+        // macOS only. Engines in another process: the client an app uses, and
+        // the server the process that runs them uses, which speak one versioned
+        // set of messages over a pair of pipes that XPC can hand over.
+        .library(
+            name: "EngineRouterRemote",
+            targets: ["EngineRouterRemote"]
+        ),
     ],
     dependencies: [
         // The PicoMLX forks, on the branch PicoCore builds against. SwiftPM
@@ -106,11 +113,18 @@ let package = Package(
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],
         ),
+        .target(
+            name: "EngineRouterRemote",
+            dependencies: ["EngineRouter"],
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ],
+        ),
         .testTarget(
             name: "EngineRouterTests",
             dependencies: [
                 "EngineRouter", "EngineRouterLocalCode", "EngineRouterMLX", "EngineRouterMLXServe",
-                "EngineRouterTensorFold", "EngineRouterVMLX",
+                "EngineRouterTensorFold", "EngineRouterVMLX", "EngineRouterRemote",
             ],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),

@@ -1,7 +1,7 @@
 import Foundation
 
 /// A model on disk, as the router and its engines name it.
-public struct EngineModel: Sendable, Hashable {
+public struct EngineModel: Codable, Sendable, Hashable {
     /// The name requests use for this model. Unique within a router.
     public var id: String
     /// The directory holding the model's files, in whatever format its engine reads.
@@ -130,11 +130,11 @@ public extension LoadedModel {
 
 /// A sampling setting beyond temperature and top-p, which an engine honours
 /// only when its `samplingSettings` list it.
-public enum SamplingSetting: String, Sendable, CaseIterable {
+public enum SamplingSetting: String, Codable, Sendable, CaseIterable {
     case topK, minP, repetitionPenalty, presencePenalty, frequencyPenalty, seed
 }
 
-public struct EngineRequest: Sendable, Equatable {
+public struct EngineRequest: Codable, Sendable, Equatable {
     public var promptTokens: [Int]
     /// The most tokens to generate; `nil` leaves the limit to the engine.
     public var maxTokens: Int?
@@ -192,14 +192,14 @@ public struct EngineRequest: Sendable, Equatable {
     }
 }
 
-public enum EngineEvent: Sendable, Equatable {
+public enum EngineEvent: Codable, Sendable, Equatable {
     /// Generated tokens, in order. The token that stopped generation is not among them.
     case tokens([Int])
     case finished(EngineCompletion)
 }
 
-public struct EngineCompletion: Sendable, Equatable {
-    public enum Reason: Sendable, Equatable {
+public struct EngineCompletion: Codable, Sendable, Equatable {
+    public enum Reason: Codable, Sendable, Equatable {
         /// The model produced a stop token.
         case stop
         /// The request's or the context's token limit was reached.
@@ -237,7 +237,7 @@ public struct EngineCompletion: Sendable, Equatable {
 }
 
 /// Device memory one loaded model holds, in bytes.
-public struct EngineMemory: Sendable, Equatable {
+public struct EngineMemory: Codable, Sendable, Equatable {
     /// Weights and live request state.
     public var active: Int
     /// Buffers kept for reuse, which `trim(toFree:)` can drop.

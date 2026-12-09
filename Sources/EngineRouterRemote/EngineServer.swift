@@ -1,0 +1,412 @@
+#if os(macOS)
+import EngineRouter
+import Foundation
+import XPC
+
+/// Serves engines to clients in other processes, which reach them through
+/// ``RemoteEngines``.
+///
+/// It serves one app at a time: each app keeps its own account of the
+/// machine's memory, and two would grant the same free memory twice. The
+/// first app to connect holds the server. Another is refused until the first
+/// has no connection left and every model it opened has closed, because a
+/// model can still be closing after its app's connection ends. When the app
+/// that holds it connects again, it learns which of its models are still
+/// closing.
+///
+/// Each connection is a session of its own, over a pair of pipes. The models
+/// it opens are its own, and they close when its side of the pipe ends.
+public actor EngineServer {
+    private struct OpenModel {
+        let session: Int
+        let app: String
+        let engine: String
+        let model: EngineModel
+        let memoryLimit: Int?
+        let loaded: any LoadedModel
+        /// Set once the model has begun to close. It takes no more requests.
+        var isClosing = false
+    }
+
+    private struct ClosingWaiter {
+        let app: String
+        let session: Int
+        let continuation: CheckedContinuation<Void, Never>
+    }
+
+    nonisolated let engines: [String: any InferenceEngine]
+    private let descriptions: [RemoteEngineDescription]
+    private let version: String
+    /// The app each session serves, from its greeting until its pipe ends.
+    private var sessions: [Int: String] = [:]
+    private var nextSession = 1
+    private var models: [Int: OpenModel] = [:]
+    private var nextHandle = 1
+    private var closingWaiters: [ClosingWaiter] = []
+
+    /// - Parameters:
+    ///   - engines: The engines to serve. A client names an engine by its
+    ///     name, so the first of a name serves it.
+    ///   - version: The version of the app that serves them, which clients
+    ///     can show.
+    public init(engines: [any InferenceEngine], version: String) {
+        self.engines = Dictionary(engines.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        descriptions = engines.map(RemoteEngineDescription.init)
+        self.version = version
+    }
+
+    /// Serves one client: reads its requests from `input` and writes the
+    /// answers to `output` until `input` ends. Then it cancels the client's
+    /// requests, closes every model the client opened and returns.
+    ///
+    /// A process that a host starts for its engines calls this with its
+    /// standard input and output.
+    public nonisolated func serve(input: FileHandle, output: FileHandle) async {
+        let writer = FrameWriter(output)
+        let session = ServerSession(server: self, id: await newSession(), writer: writer)
+        let (requests, continuation) = AsyncStream<RemoteRequest>.makeStream()
+        readFrames(from: input, threadName: "enginerouter.remote.server") { frame in
+            if let request = try? JSONDecoder().decode(RemoteRequest.self, from: frame) {
+                continuation.yield(request)
+            } else if let message = try? JSONDecoder().decode(UnreadableMessage.self, from: frame) {
+                // Perhaps from a client of another version: say which this server speaks.
+                writer.send(RemoteReply(
+                    id: message.id, result: .unreadable(contractVersion: RemoteContract.contractVersion)))
+            }
+        } ended: {
+            continuation.finish()
+        }
+        for await request in requests { await session.handle(request) }
+        await session.end()
+    }
+
+    private func newSession() -> Int {
+        defer { nextSession += 1 }
+        return nextSession
+    }
+
+    /// Lets the session serve `app`, unless another app holds the server.
+    func admit(session: Int, app: String) -> RemoteReply.Result {
+        if let holder = sessions.values.first ?? models.values.first?.app, holder != app {
+            return .failure(.remote(.heldByAnotherApp(holder)))
+        }
+        sessions[session] = app
+        return .hello(
+            contractVersion: RemoteContract.contractVersion, version: version, engines: descriptions,
+            closingModels: closingModels(of: app, besides: session).map {
+                ClosingModel(engine: $0.engine, model: $0.model, memoryLimit: $0.memoryLimit)
+            })
+    }
+
+    /// The models of `app` that sessions other than `session` left.
+    private func closingModels(of app: String, besides session: Int) -> [OpenModel] {
+        models.values.filter { $0.app == app && $0.session != session && sessions[$0.session] == nil }
+    }
+
+    func add(
+        _ loaded: any LoadedModel, session: Int, app: String, engine: String, model: EngineModel, memoryLimit: Int?
+    ) -> Int {
+        let handle = nextHandle
+        nextHandle += 1
+        models[handle] = OpenModel(
+            session: session, app: app, engine: engine, model: model, memoryLimit: memoryLimit, loaded: loaded)
+        return handle
+    }
+
+    /// The model `handle` names, if `session` opened it and it isn't closing.
+    func model(_ handle: Int, session: Int) -> (any LoadedModel)? {
+        guard let open = models[handle], open.session == session, !open.isClosing else { return nil }
+        return open.loaded
+    }
+
+    /// Marks the model closing and returns it, for the session that opened it.
+    func beginClose(_ handle: Int, session: Int) -> (any LoadedModel)? {
+        guard let loaded = model(handle, session: session) else { return nil }
+        models[handle]?.isClosing = true
+        return loaded
+    }
+
+    /// The model has closed and its memory is free.
+    func closed(_ handle: Int) {
+        models[handle] = nil
+        closingWaiters.removeAll { waiter in
+            guard closingModels(of: waiter.app, besides: waiter.session).isEmpty else { return false }
+            waiter.continuation.resume()
+            return true
+        }
+    }
+
+    /// Returns once every model `app`'s other sessions left has closed.
+    func waitForClosingModels(app: String, session: Int) async {
+        guard !closingModels(of: app, besides: session).isEmpty else { return }
+        await withCheckedContinuation { continuation in
+            closingWaiters.append(ClosingWaiter(app: app, session: session, continuation: continuation))
+        }
+    }
+
+    /// The session's pipe has ended. Its models now count as closing.
+    func endSession(_ session: Int) {
+        sessions[session] = nil
+        // Nothing waits for a session that has gone. Two sessions waiting on
+        // each other's models would otherwise never end.
+        closingWaiters.removeAll { waiter in
+            guard waiter.session == session else { return false }
+            waiter.continuation.resume()
+            return true
+        }
+    }
+
+    /// Marks every model the session still has open as closing, and returns them.
+    func takeModels(of session: Int) -> [(handle: Int, loaded: any LoadedModel)] {
+        let open = models.filter { $0.value.session == session && !$0.value.isClosing }
+        for handle in open.keys { models[handle]?.isClosing = true }
+        return open.map { ($0.key, $0.value.loaded) }
+    }
+}
+
+/// Serves an ``EngineServer``'s engines to every client that connects over
+/// XPC, each in a session of its own. Make one the delegate of the
+/// `NSXPCListener` for the Mach service clients connect to, and keep it for
+/// as long as the listener runs.
+public final class EngineListener: NSObject, NSXPCListenerDelegate, RemoteEngineXPC, Sendable {
+    private let server: EngineServer
+    private let codeSigningRequirement: String
+
+    /// - Parameters:
+    ///   - codeSigningRequirement: The signature a client must have, such as
+    ///     ``codeSigningRequirement(team:appStoreIdentifiers:)`` gives.
+    public init(server: EngineServer, codeSigningRequirement: String) {
+        self.server = server
+        self.codeSigningRequirement = codeSigningRequirement
+    }
+
+    public func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
+        connection.setCodeSigningRequirement(codeSigningRequirement)
+        connection.exportedInterface = NSXPCInterface(with: RemoteEngineXPC.self)
+        connection.exportedObject = self
+        connection.resume()
+        return true
+    }
+
+    func serve(input: FileHandle, output: FileHandle, reply: @escaping () -> Void) {
+        // Once the reply is sent no message is in flight, and the system may
+        // end an idle service; the session's transaction keeps it running.
+        xpc_transaction_begin()
+        reply()
+        let server = server
+        Task.detached {
+            await server.serve(input: input, output: output)
+            try? input.close()
+            try? output.close()
+            xpc_transaction_end()
+        }
+    }
+}
+
+/// One client's connection: the app it serves, and its running requests.
+actor ServerSession {
+    private let server: EngineServer
+    private let id: Int
+    private let writer: FrameWriter
+    /// Set once the server has let the session serve its app.
+    private var app: String?
+    /// Requests that stream, by request ID, so a cancel can end them.
+    private var streams: [UInt64: Task<Void, Never>] = [:]
+    /// Every request still running, so the session can end after them.
+    private var running: [UInt64: Task<Void, Never>] = [:]
+
+    init(server: EngineServer, id: Int, writer: FrameWriter) {
+        self.server = server
+        self.id = id
+        self.writer = writer
+    }
+
+    /// Starts answering `request`. Requests are taken in the order they
+    /// arrive, so a request after a close finds the model closed. Anything
+    /// that waits on an engine runs in a task of its own, so a slow open
+    /// doesn't hold up the others.
+    func handle(_ request: RemoteRequest) async {
+        let id = request.id
+        if case .hello(let contractVersion, let app) = request.call {
+            guard contractVersion == RemoteContract.contractVersion else {
+                return reply(id, .unreadable(contractVersion: RemoteContract.contractVersion))
+            }
+            guard self.app == nil else { return reply(id, .failure(.message(ServerError.secondHello.description))) }
+            let greeting = await server.admit(session: self.id, app: app)
+            if case .hello = greeting { self.app = app }
+            return reply(id, greeting)
+        }
+        guard let app else { return reply(id, .failure(.message(ServerError.noHello.description))) }
+        let server = server
+        let session = self.id
+        switch request.call {
+        case .hello:
+            break
+        case .waitForClosingModels:
+            run(id) {
+                await server.waitForClosingModels(app: app, session: session)
+                return .done
+            }
+        case .canServe(let name, let model):
+            run(id, engine: name) { .bool(await $0.canServe(model)) }
+        case .loadBytes(let name, let model):
+            run(id, engine: name) { .number(try await $0.loadBytes(model)) }
+        case .minimumMemoryLimit(let name, let model):
+            run(id, engine: name) { .number(try await $0.minimumMemoryLimit(model)) }
+        case .open(let name, let model, let memoryLimit):
+            run(id, engine: name) { engine in
+                let loaded = try await engine.open(model, memoryLimit: memoryLimit)
+                let handle = await server.add(
+                    loaded, session: session, app: app, engine: name, model: model, memoryLimit: memoryLimit)
+                return .opened(model: handle, acceptsStopTokens: loaded.acceptsStopTokens, isChat: loaded is any ChatModel)
+            }
+        case .tokenize(let handle, let text):
+            await run(id, model: handle) { .tokens(try await $0.tokenize(text)) }
+        case .detokenize(let handle, let tokens):
+            await run(id, model: handle) { .text(try await $0.detokenize(tokens)) }
+        case .generate(let handle, let engineRequest):
+            await stream(id, model: handle) { loaded in
+                loaded.generate(engineRequest).map { RemoteReply.Result.engineEvent($0) }
+            }
+        case .chat(let handle, let chatRequest):
+            await stream(id, model: handle) { loaded in
+                guard let chat = loaded as? any ChatModel else { return nil }
+                return chat.chat(chatRequest).map { RemoteReply.Result.chatEvent($0) }
+            }
+        case .countPromptTokens(let handle, let chatRequest):
+            await run(id, model: handle) { loaded in
+                guard let chat = loaded as? any ChatModel else { throw ServerError.notChat }
+                return .number(try await chat.countPromptTokens(chatRequest))
+            }
+        case .cancel(let target):
+            streams[target]?.cancel()
+        case .stopTokens(let handle):
+            await run(id, model: handle) { .stopTokens(try await $0.stopTokens()) }
+        case .memory(let handle):
+            await run(id, model: handle) { .memory(await $0.memory()) }
+        case .trim(let handle, let bytes):
+            await run(id, model: handle) { .number(await $0.trim(toFree: bytes)) }
+        case .close(let handle):
+            // The number stops naming the model at once, so a later request
+            // fails as one on a closed model does.
+            guard let loaded = await server.beginClose(handle, session: session) else {
+                return reply(id, .failure(.message(ServerError.unknownModel(handle).description)))
+            }
+            run(id) {
+                await loaded.close()
+                await server.closed(handle)
+                return .done
+            }
+        }
+    }
+
+    /// The client is gone: ends what it started and closes its models.
+    func end() async {
+        await server.endSession(id)
+        for task in streams.values { task.cancel() }
+        for task in Array(running.values) { await task.value }
+        for (handle, loaded) in await server.takeModels(of: id) {
+            await loaded.close()
+            await server.closed(handle)
+        }
+    }
+
+    private func reply(_ id: UInt64, _ result: RemoteReply.Result) {
+        guard !writer.send(RemoteReply(id: id, result: result)) else { return }
+        // Too large for a message, or the client is gone. A client that is
+        // still there learns why instead of waiting.
+        writer.send(RemoteReply(id: id, result: .failure(.message(ServerError.answerTooLarge.description))))
+    }
+
+    private func run(_ id: UInt64, _ work: @escaping @Sendable () async throws -> RemoteReply.Result) {
+        running[id] = Task {
+            let result: RemoteReply.Result
+            do {
+                result = try await work()
+            } catch {
+                result = .failure(RemoteFailure(error))
+            }
+            reply(id, result)
+            running[id] = nil
+        }
+    }
+
+    private func run(
+        _ id: UInt64, engine name: String,
+        _ work: @escaping @Sendable (any InferenceEngine) async throws -> RemoteReply.Result
+    ) {
+        guard let engine = server.engines[name] else {
+            return reply(id, .failure(.message(ServerError.unknownEngine(name).description)))
+        }
+        run(id) { try await work(engine) }
+    }
+
+    private func run(
+        _ id: UInt64, model handle: Int,
+        _ work: @escaping @Sendable (any LoadedModel) async throws -> RemoteReply.Result
+    ) async {
+        guard let loaded = await server.model(handle, session: self.id) else {
+            return reply(id, .failure(.message(ServerError.unknownModel(handle).description)))
+        }
+        run(id) { try await work(loaded) }
+    }
+
+    /// Runs a request that streams: each event goes to the client as it
+    /// comes, then, unless an event finished it, one message that ends it.
+    /// `events` returns `nil` for a model that takes no such request.
+    private func stream(
+        _ id: UInt64, model handle: Int,
+        _ events: (any LoadedModel) -> (any AsyncSequence<RemoteReply.Result, any Error>)?
+    ) async {
+        guard let loaded = await server.model(handle, session: self.id) else {
+            return reply(id, .failure(.message(ServerError.unknownModel(handle).description)))
+        }
+        guard let sequence = events(loaded) else {
+            return reply(id, .failure(.message(ServerError.notChat.description)))
+        }
+        let task = Task {
+            do {
+                for try await result in sequence {
+                    let message = RemoteReply(id: id, result: result)
+                    reply(id, result)
+                    if message.endsRequest {
+                        return finish(id)
+                    }
+                }
+                // Cancelled, or the engine ended the stream without finishing it.
+                reply(id, .ended)
+            } catch {
+                reply(id, .failure(RemoteFailure(error)))
+            }
+            finish(id)
+        }
+        streams[id] = task
+        running[id] = task
+    }
+
+    private func finish(_ id: UInt64) {
+        streams[id] = nil
+        running[id] = nil
+    }
+}
+
+enum ServerError: Error, CustomStringConvertible {
+    case noHello
+    case secondHello
+    case unknownEngine(String)
+    case unknownModel(Int)
+    case notChat
+    case answerTooLarge
+
+    var description: String {
+        switch self {
+        case .noHello: "The connection's first request must be hello."
+        case .secondHello: "The connection has already said hello."
+        case .unknownEngine(let name): "This process has no engine named \(name)."
+        case .unknownModel(let handle): "Model \(handle) isn't open: it was closed, or never opened."
+        case .notChat: "The model doesn't lay out its own prompts, so it takes no chat request."
+        case .answerTooLarge: "The answer is larger than one message may hold."
+        }
+    }
+}
+#endif

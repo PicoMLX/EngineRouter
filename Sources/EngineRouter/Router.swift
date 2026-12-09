@@ -214,7 +214,7 @@ public struct ModelStatus: Sendable, Equatable {
     }
 }
 
-public enum RouterError: Error, Equatable, CustomStringConvertible {
+public enum RouterError: Error, Codable, Equatable, CustomStringConvertible {
     /// No engine is registered under the name the open gave.
     case unknownEngine(String)
     /// The model's charge exceeds what the budget has left.
