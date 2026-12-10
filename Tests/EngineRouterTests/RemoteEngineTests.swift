@@ -365,6 +365,7 @@ struct RemoteEngineTests {
         for call in [
             RemoteRequest.Call.generate(model: 3, request: generate), .chat(model: 3, request: chat),
             .open(engine: "a", model: model, memoryLimit: nil), .hello(contractVersion: 1, app: "server"),
+            .resetCrashCount(engine: "a", model: model),
         ] {
             let request = RemoteRequest(id: 7, call: call)
             #expect(try JSONDecoder().decode(RemoteRequest.self, from: JSONEncoder().encode(request)) == request)

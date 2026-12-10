@@ -186,6 +186,17 @@ public struct RemoteEngine: InferenceEngine {
         try await number(.minimumMemoryLimit(engine: name, model: model))
     }
 
+    /// Has the engine open `model` again after it stopped with
+    /// ``RemoteEngineError/stoppedAfterCrashes(_:)``. Its next open, or the
+    /// next request on it where it is already open, opens it in a new
+    /// process, and three more crashes in a row stop it again. An engine
+    /// that counts no crashes has nothing to reset.
+    public func resetCrashCount(of model: EngineModel) async throws {
+        guard case .done = try await session.call(.resetCrashCount(engine: name, model: model)) else {
+            throw RemoteEngineError.malformedReply
+        }
+    }
+
     public func open(_ model: EngineModel) async throws -> any LoadedModel {
         try await open(model, memoryLimit: nil)
     }
@@ -548,7 +559,9 @@ public enum RemoteEngineError: Error, Codable, Equatable, CustomStringConvertibl
     case engineProcessEnded
     /// The engine's process ended three times in a row while this model, named
     /// by its ID, was in use, so the engine doesn't open it again. A
-    /// ``ProcessEngine`` keeps this until the agent that serves it restarts.
+    /// ``ProcessEngine`` keeps this until an app resets the count
+    /// (``RemoteEngine/resetCrashCount(of:)``) or the agent that serves it
+    /// restarts.
     case stoppedAfterCrashes(String)
 
     public var description: String {
@@ -564,7 +577,7 @@ public enum RemoteEngineError: Error, Codable, Equatable, CustomStringConvertibl
         case .engineProcessEnded: "The engine's process has ended. Its models have closed."
         case .stoppedAfterCrashes(let model):
             "The engine's process ended three times in a row while it ran \(model), so the engine won't open "
-                + "\(model) again until the engine app restarts."
+                + "\(model) again until it's tried again or the engine app restarts."
         }
     }
 }

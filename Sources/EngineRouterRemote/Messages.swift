@@ -99,6 +99,9 @@ struct RemoteRequest: Codable, Equatable, Sendable {
         case loadBytes(engine: String, model: EngineModel)
         case minimumMemoryLimit(engine: String, model: EngineModel)
         case open(engine: String, model: EngineModel, memoryLimit: Int?)
+        /// Lets the engine open the model again after it stopped opening it
+        /// (`stoppedAfterCrashes`). Answered once it would.
+        case resetCrashCount(engine: String, model: EngineModel)
         case tokenize(model: Int, text: String)
         case detokenize(model: Int, tokens: [Int])
         case generate(model: Int, request: EngineRequest)

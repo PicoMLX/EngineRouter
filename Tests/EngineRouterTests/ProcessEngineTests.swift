@@ -214,6 +214,45 @@ struct ProcessEngineTests {
         #expect(launcher.count == 5)
     }
 
+    @Test("An app can reset the count for a model the engine stopped after crashes: the model then reopens in a new process, and three more crashes stop it again")
+    func anAppCanResetTheCrashCount() async throws {
+        let (started, starting) = AsyncStream<Int>.makeStream()
+        let launcher = Launcher { number in PausingEngine(tokens: [], started: { starting.yield(number) }) }
+        let app = try await RemoteEngineTests.connect(
+            to: EngineServer(engines: [Self.engine(launcher)], version: "agent"))
+        let engine = app.engines[0]
+        let loaded = try await engine.open(model)
+        var starts = started.makeAsyncIterator()
+
+        // Three processes end while it runs: the first request's and its
+        // retry's, then the second request's.
+        let first = Task { [pausingRequest] in try await Self.collect(loaded.generate(pausingRequest)) }
+        launcher.process(try #require(await starts.next())).crash()
+        launcher.process(try #require(await starts.next())).crash()
+        await #expect(throws: RemoteEngineError.engineProcessEnded) { try await first.value }
+        let second = Task { [pausingRequest] in try await Self.collect(loaded.generate(pausingRequest)) }
+        launcher.process(try #require(await starts.next())).crash()
+        await #expect(throws: RemoteEngineError.stoppedAfterCrashes(model.id)) { try await second.value }
+        await #expect(throws: RemoteEngineError.stoppedAfterCrashes(model.id)) { try await engine.open(model) }
+        #expect(launcher.count == 3)
+
+        // It opens again, in a new process.
+        try await engine.resetCrashCount(of: model)
+        _ = try await engine.open(model)
+        #expect(launcher.count == 4)
+
+        // The count starts from zero: the model open before the stop runs
+        // there, and stops again after three more crashes.
+        let third = Task { [pausingRequest] in try await Self.collect(loaded.generate(pausingRequest)) }
+        launcher.process(try #require(await starts.next())).crash()
+        launcher.process(try #require(await starts.next())).crash()
+        await #expect(throws: RemoteEngineError.engineProcessEnded) { try await third.value }
+        let fourth = Task { [pausingRequest] in try await Self.collect(loaded.generate(pausingRequest)) }
+        launcher.process(try #require(await starts.next())).crash()
+        await #expect(throws: RemoteEngineError.stoppedAfterCrashes(model.id)) { try await fourth.value }
+        #expect(launcher.count == 6)
+    }
+
     @Test("A model that lays out its own prompts reopens after its process ends, as a token model does")
     func aChatModelReopens() async throws {
         let launcher = Launcher { _ in ChatStubEngine() }
