@@ -14,6 +14,12 @@
     {
       "kind": "local",
       "path": "..",
+    }, {
+      "kind": "remote",
+      "repository": "https://github.com/sparkle-project/Sparkle",
+      "version": {
+        "version": "2.10.1",
+      },
     },
   ],
   "files": [
@@ -119,6 +125,9 @@
         }, {
           "package": "..",
           "product-name": "EngineRouterMLXServe",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "product-name": "Sparkle",
           "build-phase": { "build-phase": "frameworks" },
         },
       ],

@@ -11,7 +11,7 @@ switch arguments.dropFirst().first {
 case "--agent":
     Agent.run()
 case "--engine" where arguments.count > 2:
-    Engines.serve(arguments[2])
+    Engines.serve(arguments[2], agentVersion: arguments.dropFirst(3).first)
 case "--describe-engine" where arguments.count > 2:
     Engines.describe(arguments[2])
 case "--write-engine-record" where arguments.count > 2:

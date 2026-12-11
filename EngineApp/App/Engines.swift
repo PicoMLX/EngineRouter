@@ -28,11 +28,16 @@ enum Engines {
 
     /// Serves engine `name` over standard input and output until the input
     /// ends: the agent has let go of it, or has ended. Then exits.
-    static func serve(_ name: String) -> Never {
+    static func serve(_ name: String, agentVersion: String?) -> Never {
         let output = answersOnly()
         Task {
             let engine: any InferenceEngine
             do {
+                // An existing session can start a worker lazily after Sparkle
+                // swaps the app. Its old engine record may no longer apply.
+                if let agentVersion, agentVersion != AppVersion.current {
+                    throw EngineAppError.updated
+                }
                 engine = try make(name)
             } catch {
                 log.error("\(name, privacy: .public) didn't load: \(String(describing: error), privacy: .public)")
@@ -136,11 +141,13 @@ private struct UnavailableEngine: InferenceEngine {
 }
 
 enum EngineAppError: Error, CustomStringConvertible {
+    case updated
     case unknownEngine(String)
     case notDescribed(String)
 
     var description: String {
         switch self {
+        case .updated: "EngineRouter was updated. Reconnect to load the new engines."
         case .unknownEngine(let name): "This app has no engine named \(name)."
         case .notDescribed(let name): "\(name) didn't describe itself; its library may not have loaded."
         }
