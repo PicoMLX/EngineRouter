@@ -1,3 +1,5 @@
+import Foundation
+
 /// Opens each model on the engine its caller names and keeps every open model
 /// inside one memory budget.
 ///
@@ -214,7 +216,7 @@ public struct ModelStatus: Sendable, Equatable {
     }
 }
 
-public enum RouterError: Error, Codable, Equatable, CustomStringConvertible {
+public enum RouterError: LocalizedError, Codable, Equatable, CustomStringConvertible {
     /// No engine is registered under the name the open gave.
     case unknownEngine(String)
     /// The model's charge exceeds what the budget has left.
@@ -238,4 +240,8 @@ public enum RouterError: Error, Codable, Equatable, CustomStringConvertible {
                 + openModels.joined(separator: ", ") + "."
         }
     }
+
+    /// The description, so an app that shows `localizedDescription` shows
+    /// the reason instead of the error's type and case number.
+    public var errorDescription: String? { description }
 }
