@@ -32,6 +32,10 @@
 	<true/>
 	<key>SUAutomaticallyUpdate</key>
 	<true/>
+	<key>SUEnableInstallerLauncherService</key>
+	<string>$(ENABLE_APP_SANDBOX)</string>
+	<key>SUEnableDownloaderService</key>
+	<string>$(ENABLE_APP_SANDBOX)</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Starling Protocol.</string>
 </dict>
