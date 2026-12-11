@@ -1,6 +1,7 @@
 #if os(macOS)
 import EngineRouter
 import Foundation
+import Synchronization
 import XPC
 
 /// Serves engines to clients in other processes, which reach them through
@@ -189,6 +190,8 @@ public actor EngineServer {
 public final class EngineListener: NSObject, NSXPCListenerDelegate, RemoteEngineXPC, Sendable {
     private let server: EngineServer
     private let codeSigningRequirement: String
+    private let accepting = Mutex(true)
+    private let sessions = DispatchGroup()
 
     /// - Parameters:
     ///   - codeSigningRequirement: The signature a client must have, such as
@@ -199,6 +202,7 @@ public final class EngineListener: NSObject, NSXPCListenerDelegate, RemoteEngine
     }
 
     public func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
+        guard accepting.withLock({ $0 }) else { return false }
         connection.setCodeSigningRequirement(codeSigningRequirement)
         connection.exportedInterface = NSXPCInterface(with: RemoteEngineXPC.self)
         connection.exportedObject = self
@@ -206,17 +210,37 @@ public final class EngineListener: NSObject, NSXPCListenerDelegate, RemoteEngine
         return true
     }
 
+    /// Refuse new sessions and call `completion` on the main queue once
+    /// existing pipes have closed and their models have finished closing.
+    public func drain(completion: @escaping @Sendable () -> Void) {
+        accepting.withLock { $0 = false }
+        sessions.notify(queue: .main, execute: completion)
+    }
+
     func serve(input: FileHandle, output: FileHandle, reply: @escaping () -> Void) {
+        // A connection accepted just before drain() can still ask for a
+        // session. Admit it and count it in the same critical section.
+        let admitted = accepting.withLock { accepting in
+            if accepting { sessions.enter() }
+            return accepting
+        }
+        guard admitted else {
+            try? input.close()
+            try? output.close()
+            reply()
+            return
+        }
         // Once the reply is sent no message is in flight, and the system may
         // end an idle service; the session's transaction keeps it running.
         xpc_transaction_begin()
         reply()
         let server = server
-        Task.detached {
+        Task.detached { [sessions] in
             await server.serve(input: input, output: output)
             try? input.close()
             try? output.close()
             xpc_transaction_end()
+            sessions.leave()
         }
     }
 }

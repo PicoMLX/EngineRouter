@@ -24,6 +24,14 @@
 	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>SUFeedURL</key>
+	<string>https://raw.githubusercontent.com/PicoMLX/EngineRouter/main/EngineApp/updates/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>hCF5IVSLRp+yqpngBxCr/U7q1Oj8vUc6+Na3B3QRBNg=</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUAutomaticallyUpdate</key>
+	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Starling Protocol.</string>
 </dict>

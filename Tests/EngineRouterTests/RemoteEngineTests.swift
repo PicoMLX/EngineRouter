@@ -521,6 +521,37 @@ struct RemoteEngineTests {
         await loaded.close()
     }
 
+    @Test("An agent draining for an update finishes existing sessions and refuses new ones")
+    func drainWaitsForModelCleanup() async throws {
+        let gate = StubEngine.Gate()
+        defer { gate.open() }
+        let engine = StubEngine(name: "a", closeGate: gate)
+        let server = EngineServer(engines: [engine], version: "1")
+        let listener = NSXPCListener.anonymous()
+        let delegate = EngineListener(server: server, codeSigningRequirement: try Self.ownCodeSigningRequirement())
+        listener.delegate = delegate
+        listener.resume()
+        defer { listener.invalidate() }
+
+        let drained = ExitSignal()
+        do {
+            let remote = try await RemoteEngines.connect(
+                xpcConnection: NSXPCConnection(listenerEndpoint: listener.endpoint), app: "server")
+            let loaded = try await remote.engines[0].open(model)
+            delegate.drain { drained.signal() }
+            await #expect(throws: RemoteEngineError.self) {
+                _ = try await RemoteEngines.connect(
+                    xpcConnection: NSXPCConnection(listenerEndpoint: listener.endpoint), app: "server")
+            }
+            #expect(try await loaded.tokenize("hi") == [104, 105])
+        }
+        await engine.log.waitForCloseStart()
+        #expect(!drained.hasSignalled)
+        gate.open()
+        await drained.wait()
+        #expect(engine.log.closed == ["a-one"])
+    }
+
     @Test("An app reaches the engines over XPC, and each side refuses a peer without the signature it requires")
     func theEnginesAnswerOverXPC() async throws {
         let ours = try Self.ownCodeSigningRequirement()

@@ -1,20 +1,85 @@
+import Combine
 import EngineRouter
 import EngineRouterRemote
 import ServiceManagement
+import Sparkle
 import SwiftUI
 
 /// The window a person opens once: opening it adds the agent, which then runs
 /// whenever Pico asks for an engine, with nothing more to approve.
 struct EngineRouterApp: App {
+    // Only the windowed app reaches this entry point. The launch agent,
+    // engine workers and build tools all run the same executable.
+    #if DEBUG
+    private let updates: AppUpdates? = nil
+    #else
+    private let updates: AppUpdates? = AppUpdates()
+    #endif
+
     var body: some Scene {
         Window("EngineRouter", id: "main") {
-            AgentView()
+            AgentView(updates: updates)
         }
         .windowResizability(.contentSize)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                if let updates {
+                    Button("Check for Updates…") { updates.checkForUpdates() }
+                        .disabled(!updates.canCheckForUpdates)
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class AppUpdates {
+    private let controller = SPUStandardUpdaterController(
+        startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil
+    )
+    @ObservationIgnored private var subscriptions = Set<AnyCancellable>()
+    private(set) var canCheckForUpdates = false
+    private(set) var automaticChecks = false
+    private(set) var automaticDownloads = false
+
+    init() {
+        let updater = controller.updater
+        updater.publisher(for: \.canCheckForUpdates)
+            .sink { [weak self] in self?.canCheckForUpdates = $0 }
+            .store(in: &subscriptions)
+        updater.publisher(for: \.automaticallyChecksForUpdates)
+            .sink { [weak self] in self?.automaticChecks = $0 }
+            .store(in: &subscriptions)
+        updater.publisher(for: \.automaticallyDownloadsUpdates)
+            .sink { [weak self] in self?.automaticDownloads = $0 }
+            .store(in: &subscriptions)
+        controller.startUpdater()
+    }
+
+    func checkForUpdates() { controller.checkForUpdates(nil) }
+    func setAutomaticChecks(_ enabled: Bool) { controller.updater.automaticallyChecksForUpdates = enabled }
+    func setAutomaticDownloads(_ enabled: Bool) { controller.updater.automaticallyDownloadsUpdates = enabled }
+}
+
+private struct UpdatePreferences: View {
+    let updates: AppUpdates
+
+    var body: some View {
+        Section("Updates") {
+            Toggle("Check for updates automatically", isOn: Binding(
+                get: { updates.automaticChecks }, set: updates.setAutomaticChecks
+            ))
+            Toggle("Download updates automatically", isOn: Binding(
+                get: { updates.automaticDownloads }, set: updates.setAutomaticDownloads
+            ))
+            .disabled(!updates.automaticChecks)
+        }
     }
 }
 
 struct AgentView: View {
+    let updates: AppUpdates?
     /// `nil` while the window asks, or while it adds or removes the agent.
     @State private var status: SMAppService.Status?
     @State private var problem: String?
@@ -43,6 +108,9 @@ struct AgentView: View {
                 ForEach(engines, id: \.name) { engine in
                     LabeledContent(engine.name, value: engine.buildInfo.map(Self.text(for:)) ?? "")
                 }
+            }
+            if let updates {
+                UpdatePreferences(updates: updates)
             }
         }
         .formStyle(.grouped)
