@@ -83,11 +83,16 @@ struct VMLXEngineTests {
         let replies = Pipe()
         let killed = ExitSignal()
         let exited = ExitSignal()
+        let waiting = ExitSignal()
         let helper = EngineProcess(
             toProcess: requests.fileHandleForWriting, fromProcess: replies.fileHandleForReading,
-            exited: { await exited.wait() }, kill: { killed.signal() })
+            exited: { waiting.signal(); await exited.wait() }, kill: { killed.signal() })
         let worker = VMLXEngine.supervised(helper, version: "test")
-        defer { try? worker.toProcess.close() }
+        defer {
+            exited.signal()
+            try? worker.toProcess.close()
+            try? requests.fileHandleForReading.close()
+        }
         let hello = #"{"id":1,"result":{"protocol":1,"modelSupport":{"architectures":["qwen3_5"],"weightFormats":["affine"]}}}"#
         try replies.fileHandleForWriting.write(contentsOf: HelperConnection.framed(Data(hello.utf8)))
         let connection = try await RemoteEngines.connect(
@@ -98,8 +103,18 @@ struct VMLXEngineTests {
             await worker.exited()
             waited.signal()
         }
-        try replies.fileHandleForWriting.close()
-        await killed.wait()
+        // Keep the client session alive through the failure. Dropping it
+        // after the greeting would request an ordinary graceful shutdown.
+        // Break the protocol while the helper process is still running.
+        try replies.fileHandleForWriting.write(contentsOf: HelperConnection.framed(Data("invalid".utf8)))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while (!killed.hasSignalled || !waiting.hasSignalled || connection.isConnected),
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!connection.isConnected)
+        #expect(killed.hasSignalled)
+        #expect(waiting.hasSignalled)
         #expect(!waited.hasSignalled)
         exited.signal()
         await wait.value
