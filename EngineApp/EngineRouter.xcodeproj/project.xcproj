@@ -212,7 +212,6 @@
         "PRODUCT_BUNDLE_IDENTIFIER": "com.starlingprotocol.enginerouter.tests",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
-        "SWIFT_PACKAGE_NAME": "enginerouter",
         "SWIFT_VERSION": "6.0",
       },
     },
