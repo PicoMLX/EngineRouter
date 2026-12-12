@@ -59,11 +59,14 @@ def check(binary):
             # A Swift Int wider than UInt32 must pass decoding before the
             # worker can check the model handle and normalize the filter.
             frame(12, "generate", model=1, request={"promptTokens": [1], "topK": 2**40, "topP": 0}),
+            # Negative Swift limits are valid input, even though this
+            # particular model handle is closed.
+            frame(13, "generate", model=1, request={"promptTokens": [1], "maxTokens": -1}),
             struct.pack(">I", (64 << 20) + 1),
         ]
         data = subprocess.check_output([binary, "--serve-engine"], input=b"".join(requests), timeout=20)
     replies = list(responses(data))
-    assert [r["id"] for r in replies] == list(range(1, 13)), replies
+    assert [r["id"] for r in replies] == list(range(1, 14)), replies
     result = {r["id"]: r["result"] for r in replies}
     assert "failure" in result[1]
     assert result[2] == result[4] == {"unreadable": {"contractVersion": 1}}
@@ -72,7 +75,9 @@ def check(binary):
     for index, reason in enumerate(["one local GGUF", "multiple", "local file URL", "memory limit", "closed"], 6):
         assert reason in result[index]["failure"]["_0"]["message"]["_0"], result[index]
     assert result[11] == {"done": {}}
-    assert "closed" in result[12]["failure"]["_0"]["message"]["_0"]
+    for index in (12, 13):
+        assert "failure" in result[index], result[index]
+        assert "closed" in result[index]["failure"]["_0"]["message"]["_0"]
     print("Magnitude worker protocol checks passed")
 
 
@@ -96,7 +101,8 @@ def check_sampling(binary, directory):
                 assert "engineEvent" in result, result
                 event = result["engineEvent"]["_0"]
                 if "finished" in event:
-                    return tokens
+                    return tokens, event["finished"]["_0"]
+                assert event["tokens"]["_0"], event
                 tokens.extend(event["tokens"]["_0"])
 
         try:
@@ -109,7 +115,8 @@ def check_sampling(binary, directory):
 
             def generate(request_id, **sampling):
                 request = dict(promptTokens=prompt, maxTokens=5, stopTokens=[], seed=2**64 - 1, **sampling)
-                return call(request_id, "generate", model=handle, request=request)
+                tokens, _ = call(request_id, "generate", model=handle, request=request)
+                return tokens
 
             sampled = generate(4, temperature=1)
             assert len(sampled) == 5
@@ -117,7 +124,16 @@ def check_sampling(binary, directory):
             greedy = generate(6, temperature=0, topP=0)
             assert len(greedy) == 5
             assert generate(7, temperature=1, topK=1) == greedy
-            assert call(8, "close", model=handle) == {"done": {}}
+            for request_id, limit in enumerate((0, -1, -(2**63)), 8):
+                request = dict(promptTokens=prompt, maxTokens=limit)
+                tokens, completion = call(request_id, "generate", model=handle, request=request)
+                assert tokens == []
+                assert completion == {
+                    "reason": {"length": {}}, "stopToken": None,
+                    "generatedTokenCount": 0, "promptTokenCount": 0, "cachedPromptTokenCount": 0,
+                    "promptTime": 0, "generationTime": 0,
+                }, completion
+            assert call(11, "close", model=handle) == {"done": {}}
         finally:
             worker.stdin.close()
             worker.wait()
