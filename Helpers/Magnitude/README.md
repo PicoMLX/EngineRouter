@@ -59,20 +59,35 @@ echo "a4d000c7064bd3b2e42c6845836286a899a4e79cf1791da1a6797b58d575957d  $model/m
 echo "$model"
 ```
 
-With the companion enabled, import this folder in Pico's **Add Model from
-Disk** and choose **magnitude**. A standalone GGUF lacks the files Pico
-uses for chat and tool formatting.
+To check sampling with the staged model, run the following from the same
+shell as the build.
+
+```sh
+python3 Helpers/Magnitude/test_worker.py "$out/enginerouter-magnitude" "$model"
+```
+
+With the companion enabled, choose **Magnitude** in Pico Server’s
+**Settings → Engines** and import this folder with **Add Model from Disk**
+in **Settings → Models**. Use Pico’s shared app-group library so the
+sandboxed worker can read the copied files. A standalone GGUF lacks the
+files Pico uses for chat and tool formatting.
 
 ## Runtime limits
 
 * Text tokens only. The registered architectures are candidates. Magnitude's
-  own metadata parser decides whether a given GGUF is supported.
+  own metadata parser decides whether a given GGUF is supported. For
+  example, Llama requires an untied output head and unscaled RoPE. The
+  Nemotron-H loader expects the GGUF architecture `nemotron_h_moe`.
 * The engine is exclusive. Its load preview estimates the startup charge,
   and its live allocation census reports active memory. Its runtime manages
   memory growth, so the worker does not accept a fixed memory cap or promise
   explicit cache trimming.
 * Temperature, top-p, top-k, min-p, seed and per-request stop IDs are
-  supported. Magnitude's fixed history window differs from Pico's penalty
-  settings, so the worker omits those capabilities.
+  supported. As in Pico’s MLX path, zero disables top-p or top-k, and
+  top-k at or above the vocabulary size keeps every token. Magnitude's
+  fixed history window differs from Pico's penalty settings, so the
+  worker omits those capabilities.
 * The worker uses the runtime's default kernels and transient prompts.
-  It maintains no persistent tuning or cross-request prefix cache.
+  It maintains no persistent tuning or cross-request prefix cache. The
+  entire checkpoint must fit in memory. Streaming experts from disk
+  requires machine measurements that this worker does not collect.

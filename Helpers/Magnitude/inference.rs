@@ -195,7 +195,7 @@ pub struct Generation {
     max_tokens: Option<usize>,
     temperature: Option<f32>,
     top_p: Option<f32>,
-    top_k: Option<u32>,
+    top_k: Option<u64>,
     min_p: Option<f32>,
     seed: Option<u64>,
     stop_tokens: Option<BTreeSet<TokenId>>,
@@ -240,8 +240,10 @@ impl Generation {
             sampling,
             shaping: Shaping {
                 temperature,
-                top_p: self.top_p.unwrap_or(1.0),
-                top_k: self.top_k.unwrap_or(0),
+                // MLX treats top-p zero and top-k at or above vocabulary
+                // size as no filter. Normalize before narrowing Swift's Int.
+                top_p: self.top_p.filter(|p| *p != 0.0).unwrap_or(1.0),
+                top_k: self.top_k.filter(|k| *k < decoder.vocabulary).unwrap_or(0) as u32,
                 min_p: self.min_p.unwrap_or(0.0),
                 ..Shaping::default()
             }

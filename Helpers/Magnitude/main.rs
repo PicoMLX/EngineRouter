@@ -25,7 +25,7 @@ fn description() -> Value {
         "name": NAME,
         "buildInfo": {"revision": env!("MAGNITUDE_REVISION"), "tag": VERSION, "dirty": true},
         "modelSupport": {
-            "architectures": ["lfm2", "lfm2_moe", "qwen3_5", "qwen3_5_text", "qwen3_5_moe",
+            "architectures": ["lfm2", "lfm2_moe", "lfm3", "qwen3_5", "qwen3_5_text", "qwen3_5_moe",
                               "llama", "gemma4", "inkling2", "inkling2_loop", "nemotron_h"],
             "weightFormats": ["gguf"]
         },
