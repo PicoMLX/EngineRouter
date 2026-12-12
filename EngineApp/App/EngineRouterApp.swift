@@ -106,7 +106,7 @@ struct AgentView: View {
                     Text("This build carries no engines.").foregroundStyle(.secondary)
                 }
                 ForEach(engines, id: \.name) { engine in
-                    LabeledContent(engine.name, value: engine.buildInfo.map(Self.text(for:)) ?? "")
+                    LabeledContent(Engines.title(for: engine.name), value: engine.buildInfo.map(Self.text(for:)) ?? "")
                 }
             }
             if let updates {

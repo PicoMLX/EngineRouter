@@ -1,35 +1,110 @@
 import Darwin
 import EngineRouter
+import EngineRouterLocalCode
 import EngineRouterMLXServe
 import EngineRouterRemote
+import EngineRouterTensorFold
+import EngineRouterVMLX
 import Foundation
 import os
 
-/// The engines this app can carry. The build embeds an engine's library in
-/// the app's Frameworks folder when it has one; the engine record lists those.
+/// Only these fixed paths in the signed companion can supply an engine.
 enum Engines {
-    private struct Kind: Sendable {
-        let name: String
-        /// The library's file name in the Frameworks folder.
-        let library: String
-        let make: @Sendable (URL) throws -> any InferenceEngine
-    }
+    private enum Kind: String, CaseIterable {
+        case mlxServe = "mlx-serve"
+        case tensorFold = "tensorfold"
+        case magnitude
+        case vmlx
+        case localCode = "local-code"
 
-    private static let kinds = [
-        Kind(name: "mlx-serve", library: "libPicoMlxServe.dylib") { try MLXServeEngine(libraryURL: $0) },
-    ]
+        // The Swift host also runs on macOS 15. A newer Metal library
+        // bundled on the build Mac must not appear on an older client.
+        var supportedHere: Bool {
+            switch self {
+            case .mlxServe:
+                if #available(macOS 26.2, *) { return true }
+                return false
+            case .tensorFold:
+                if #available(macOS 26.0, *) { return true }
+                return false
+            case .localCode:
+                if #available(macOS 27, *) { return true }
+                return false
+            case .magnitude, .vmlx: return true
+            }
+        }
+
+        var url: URL {
+            switch self {
+            case .mlxServe: Bundle.main.privateFrameworksURL!.appending(path: "libPicoMlxServe.dylib")
+            case .tensorFold: Bundle.main.privateFrameworksURL!.appending(path: "libPicoTensorFold.dylib")
+            case .magnitude: Bundle.main.bundleURL.appending(path: "Contents/Helpers/enginerouter-magnitude")
+            case .vmlx: Bundle.main.bundleURL.appending(path: "Contents/Helpers/enginerouter-vmlx-helper")
+            case .localCode: Bundle.main.privateFrameworksURL!.appending(path: "PicoLocalCodeNative.dylib")
+            }
+        }
+
+        /// Magnitude speaks the same protocol itself. Replace this process
+        /// before redirecting stdout so the agent's pipes, PID, crash tracking
+        /// and cancellation all refer to the actual worker.
+        func start(describe: Bool) async throws -> any InferenceEngine {
+            switch self {
+            case .mlxServe: return try MLXServeEngine(libraryURL: url)
+            case .localCode:
+                let engine = try LocalCodeEngine(libraryURL: url)
+                guard engine.modelSupport != nil else {
+                    throw LocalCodeError.library("Local Code needs a native library with chat support.")
+                }
+                return engine
+            case .tensorFold:
+                let engine = try TensorFoldEngine(libraryURL: url)
+                guard engine.modelSupport != nil else {
+                    throw TensorFoldError.library("Rebuild TensorFold with the companion's model and stop-token support.")
+                }
+                return engine
+            case .magnitude:
+                let path = url.path
+                let arguments = [strdup(path), strdup(describe ? "--describe-engine" : "--serve-engine"), nil]
+                defer { arguments.forEach { free($0) } }
+                execv(path, arguments)
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            case .vmlx:
+                // The adapter translates the helper's batching protocol. If
+                // the helper dies, let ProcessEngine recover both together.
+                let engine = try await VMLXEngine(helperURL: url, onUnexpectedExit: { _exit(1) })
+                guard engine.modelSupport != nil else {
+                    throw VMLXError.launch("Rebuild vMLX using Helpers/VMLX/build.sh.")
+                }
+                return engine
+            }
+        }
+    }
 
     private static let log = Logger(subsystem: "com.starlingprotocol.enginerouter", category: "engine")
 
-    /// The engines whose library this build embedded.
+    static func title(for name: String) -> String {
+        switch Kind(rawValue: name) {
+        case .tensorFold: "TensorFold"
+        case .magnitude: "Magnitude"
+        case .vmlx: "vMLX"
+        case .localCode: "Local Code"
+        case .mlxServe, nil: name
+        }
+    }
+
+    /// The engines this build embedded, in picker order.
     static var embedded: [String] {
-        kinds.filter { FileManager.default.fileExists(atPath: libraryURL($0).path) }.map(\.name)
+        Kind.allCases.filter { FileManager.default.fileExists(atPath: $0.url.path) }.map(\.rawValue)
+    }
+
+    static func supportedHere(_ name: String) -> Bool {
+        Kind(rawValue: name)?.supportedHere == true
     }
 
     /// Serves engine `name` over standard input and output until the input
     /// ends: the agent has let go of it, or has ended. Then exits.
     static func serve(_ name: String, agentVersion: String?) -> Never {
-        let output = answersOnly()
+        let output = answersOnly(for: name)
         Task {
             let engine: any InferenceEngine
             do {
@@ -38,7 +113,7 @@ enum Engines {
                 if let agentVersion, agentVersion != AppVersion.current {
                     throw EngineAppError.updated
                 }
-                engine = try make(name)
+                engine = try await make(name, describe: false)
             } catch {
                 log.error("\(name, privacy: .public) didn't load: \(String(describing: error), privacy: .public)")
                 engine = UnavailableEngine(name: name, reason: String(describing: error))
@@ -53,30 +128,31 @@ enum Engines {
     /// Writes how engine `name` describes itself to standard output, for the
     /// engine record, and exits. Fails when its library doesn't load.
     static func describe(_ name: String) -> Never {
-        let output = answersOnly()
-        do {
-            let engine = try make(name)
-            try output.write(contentsOf: JSONEncoder().encode(RemoteEngineDescription(engine)))
-            exit(0)
-        } catch {
-            FileHandle.standardError.write(Data("\(name) didn't load: \(error)\n".utf8))
-            exit(1)
+        let output = answersOnly(for: name)
+        Task {
+            do {
+                let engine = try await make(name, describe: true)
+                try output.write(contentsOf: JSONEncoder().encode(RemoteEngineDescription(engine)))
+                exit(0)
+            } catch {
+                FileHandle.standardError.write(Data("\(name) didn't load: \(error)\n".utf8))
+                exit(1)
+            }
         }
+        dispatchMain()
     }
 
-    private static func make(_ name: String) throws -> any InferenceEngine {
-        guard let kind = kinds.first(where: { $0.name == name }) else { throw EngineAppError.unknownEngine(name) }
-        return try kind.make(libraryURL(kind))
-    }
-
-    private static func libraryURL(_ kind: Kind) -> URL {
-        Bundle.main.privateFrameworksURL!.appending(path: kind.library)
+    private static func make(_ name: String, describe: Bool) async throws -> any InferenceEngine {
+        guard let kind = Kind(rawValue: name) else { throw EngineAppError.unknownEngine(name) }
+        guard kind.supportedHere else { throw EngineAppError.unsupported(name) }
+        return try await kind.start(describe: describe)
     }
 
     /// A copy of standard output for the answers alone. Anything an engine's
     /// library prints goes to standard error instead, so it can't break the
     /// answers' framing.
-    private static func answersOnly() -> FileHandle {
+    private static func answersOnly(for name: String) -> FileHandle {
+        if Kind(rawValue: name) == .magnitude { return .standardOutput }
         let answers = FileHandle(fileDescriptor: dup(STDOUT_FILENO), closeOnDealloc: true)
         dup2(STDERR_FILENO, STDOUT_FILENO)
         return answers
@@ -91,7 +167,8 @@ enum EngineRecord {
         guard let url = Bundle.main.url(forResource: "engines", withExtension: "json"),
             let data = try? Data(contentsOf: url)
         else { return [] }
-        return (try? JSONDecoder().decode([RemoteEngineDescription].self, from: data)) ?? []
+        let record = (try? JSONDecoder().decode([RemoteEngineDescription].self, from: data)) ?? []
+        return record.filter { Engines.supportedHere($0.name) }
     }
 
     /// Asks each embedded engine to describe itself, each in a process of its
@@ -118,7 +195,9 @@ enum EngineRecord {
         let data = try output.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw EngineAppError.notDescribed(name) }
-        return try JSONDecoder().decode(RemoteEngineDescription.self, from: data)
+        let description = try JSONDecoder().decode(RemoteEngineDescription.self, from: data)
+        guard description.name == name else { throw EngineAppError.notDescribed(name) }
+        return description
     }
 }
 
@@ -143,12 +222,14 @@ private struct UnavailableEngine: InferenceEngine {
 enum EngineAppError: Error, CustomStringConvertible {
     case updated
     case unknownEngine(String)
+    case unsupported(String)
     case notDescribed(String)
 
     var description: String {
         switch self {
         case .updated: "EngineRouter was updated. Reconnect to load the new engines."
         case .unknownEngine(let name): "This app has no engine named \(name)."
+        case .unsupported(let name): "\(Engines.title(for: name)) needs a newer version of macOS."
         case .notDescribed(let name): "\(name) didn't describe itself; its library may not have loaded."
         }
     }

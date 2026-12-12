@@ -9,10 +9,11 @@ import Testing
 private enum LiveEngineApp {
     static var app: String? { ProcessInfo.processInfo.environment["ENGINEROUTER_ENGINE_APP"] }
     static var modelDirectory: String? { ProcessInfo.processInfo.environment["ENGINEROUTER_ENGINE_APP_MODEL_DIR"] }
+    static var name: String { ProcessInfo.processInfo.environment["ENGINEROUTER_ENGINE_APP_ENGINE"] ?? "mlx-serve" }
 }
 
-/// Runs a built engine app's mlx-serve process, as its agent does, without
-/// adding the agent. Set both variables to enable it:
+/// Runs a packaged worker as the agent does, without installing the agent.
+/// Set ENGINEROUTER_ENGINE_APP_ENGINE for tensorfold, magnitude, vmlx or local-code.
 ///
 ///     ENGINEROUTER_ENGINE_APP=/path/to/EngineRouter.app \
 ///     ENGINEROUTER_ENGINE_APP_MODEL_DIR=/path/to/model swift test --filter EngineAppLiveTests
@@ -33,16 +34,16 @@ struct EngineAppLiveTests {
         let processes = Mutex<[EngineProcess]>([])
     }
 
-    /// The app's mlx-serve engine, from the record its build wrote, started
+    /// The selected engine, from the record its build wrote, started
     /// as the agent starts it. `started` gets each process it starts.
     private func engine(started: Started? = nil) throws -> ProcessEngine {
         let app = try app
         let record = try JSONDecoder().decode(
             [RemoteEngineDescription].self, from: Data(contentsOf: app.appending(path: "Contents/Resources/engines.json")))
-        let description = try #require(record.first { $0.name == "mlx-serve" })
+        let description = try #require(record.first { $0.name == LiveEngineApp.name })
         return ProcessEngine(description) {
             let process = try EngineProcess.start(
-                executable: app.appending(path: "Contents/MacOS/EngineRouter"), arguments: ["--engine", "mlx-serve"])
+                executable: app.appending(path: "Contents/MacOS/EngineRouter"), arguments: ["--engine", description.name])
             started?.processes.withLock { $0.append(process) }
             return process
         }
@@ -64,20 +65,55 @@ struct EngineAppLiveTests {
         #expect(entitlements["com.apple.security.application-groups"] as? [String] == ["group.com.starlingprotocol.pico"])
     }
 
-    @Test("The build's record describes mlx-serve as the library does")
+    @Test("The build's record describes the worker it launches", .timeLimit(.minutes(1)))
+    func theWorkerMatchesTheRecord() async throws {
+        let engine = try engine()
+        let process = try EngineProcess.start(
+            executable: app.appending(path: "Contents/MacOS/EngineRouter"), arguments: ["--engine", engine.name])
+        let connection = try await RemoteEngines.connect(
+            app: "live", toServer: process.toProcess, fromServer: process.fromProcess)
+        #expect(connection.engines.map { RemoteEngineDescription($0) } == [RemoteEngineDescription(engine)])
+        try process.toProcess.close()
+        await process.exited()
+    }
+
+    @Test("The selected engine has build information and catalog support")
     func theRecordDescribesTheEngine() throws {
         let engine = try engine()
         #expect(engine.buildInfo != nil)
         #expect(engine.modelSupport?.architectures.isEmpty == false)
-        #expect(engine.acceptsMemoryLimit)
+        #expect(engine.acceptsMemoryLimit == (engine.name == "mlx-serve"))
+        if engine.name == "magnitude" { #expect(engine.modelSupport?.weightFormats == ["gguf"]) }
     }
 
-    @Test("mlx-serve in the app's own process meets the engine contract", .timeLimit(.minutes(10)))
+    @Test("Local Code accepts native chat over the companion connection",
+          .enabled(if: LiveEngineApp.name == "local-code"), .timeLimit(.minutes(5)))
+    func localCodeChat() async throws {
+        let engine = try engine()
+        let model = try model
+        #expect(engine.modelSupport?.weightFormats == ["local-code"])
+        try #require(await engine.canServe(model))
+        #expect(try await engine.loadBytes(model) > 0)
+        let handle = try await engine.open(model)
+        do {
+            let chat = try #require(handle as? any ChatModel)
+            let request = ChatRequest(messages: [.init(role: .user, content: "What is 2 + 2?")], reasoning: false)
+            #expect(try await chat.countPromptTokens(request) > 0)
+        } catch {
+            await handle.close()
+            throw error
+        }
+        await handle.close()
+    }
+
+    @Test("The packaged engine meets the engine contract",
+          .enabled(if: LiveEngineApp.name != "local-code"), .timeLimit(.minutes(10)))
     func theAppsEngineMeetsTheContract() async throws {
         #expect(await engineContractViolations(of: try engine(), model: try model, prompt: "The capital of France is") == [])
     }
 
-    @Test("A request whose process ends before its first token runs again in a new process, with the same reply", .timeLimit(.minutes(10)))
+    @Test("A request whose process ends before its first token runs again in a new process, with the same reply",
+          .enabled(if: LiveEngineApp.name == "mlx-serve"), .timeLimit(.minutes(10)))
     func aRequestRunsAgainAfterACrash() async throws {
         let started = Started()
         let engine = try engine(started: started)
