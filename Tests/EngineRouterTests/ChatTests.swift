@@ -1,4 +1,4 @@
-import EngineRouter
+@testable import EngineRouter
 import Foundation
 import Testing
 
