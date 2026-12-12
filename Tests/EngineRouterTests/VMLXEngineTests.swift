@@ -92,8 +92,22 @@ struct VMLXEngineTests {
             exited.signal()
             try? worker.toProcess.close()
             try? requests.fileHandleForReading.close()
+            try? replies.fileHandleForWriting.close()
         }
-        let hello = #"{"id":1,"result":{"protocol":1,"modelSupport":{"architectures":["qwen3_5"],"weightFormats":["affine"]}}}"#
+        // A prewritten reply can reach the reader before the adapter has
+        // registered its hello request. Answer only the request we receive.
+        let input = requests.fileHandleForReading
+        let frame: Data? = await withCheckedContinuation { continuation in
+            Thread {
+                continuation.resume(returning: HelperConnection.readFrame(from: input))
+            }.start()
+        }
+        let request = try JSONDecoder().decode(SentRequest.self, from: #require(frame))
+        try #require(request.op == "hello")
+        let hello = #"""
+            {"id":\#(request.id),"result":{"protocol":1,
+                "modelSupport":{"architectures":["qwen3_5"],"weightFormats":["affine"]}}}
+            """#
         try replies.fileHandleForWriting.write(contentsOf: HelperConnection.framed(Data(hello.utf8)))
         let connection = try await RemoteEngines.connect(
             app: "test", toServer: worker.toProcess, fromServer: worker.fromProcess)
