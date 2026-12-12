@@ -12,6 +12,12 @@ The build script resolves this package's lockfile in a fresh directory and verif
 
 The additional protocol 1 fields are optional. Building the regular helper directly with Xcode leaves the dependency unchanged and omits them. Existing EngineRouter clients and the XPC service can continue using that helper.
 
+The companion executable closes its models on normal EOF. If the parent process dies, the helper exits immediately, including during a blocked load. Test both paths without a checkpoint or GPU.
+
+```sh
+python3 Helpers/VMLX/test_lifecycle.py /tmp/pico-vmlx/enginerouter-vmlx-helper
+```
+
 To run the adapter tests with the companion helper and a local ChatML model, use the following from the EngineRouter root.
 
 ```sh

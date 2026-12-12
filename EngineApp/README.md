@@ -1,19 +1,18 @@
 # The engine app
 
-A Mac app that serves EngineRouter's engines to Pico over XPC, so that Pico
-can run engines that don't ship inside it. It is sandboxed but isn't
-submitted to the App Store; it is signed with Developer ID and notarized.
-Pico finds it through the app group they share.
+This sandboxed Mac app serves additional engines to Pico over XPC through
+their shared app group. Distribute it separately from the App Store build
+of Pico Server. Public releases require Developer ID signing and notarization.
 
 The app's name and licence are placeholders until it is public.
 
 ## How it runs
 
-One executable plays every part (`App/main.swift`):
+Every role starts at `App/main.swift`.
 
 - **The app.** Opening it adds the launch agent with
   `SMAppService.agent(plistName:)`. macOS tells the person a background item
-  was added; nothing needs their approval. They can turn it off in
+  was added. They can check its approval or turn it off in
   System Settings → Login Items, which the window then shows. macOS reports
   an agent that was never added as not found, so the app adds it then too.
 - **The agent** (`--agent`). launchd starts it when Pico looks up its Mach
@@ -23,9 +22,12 @@ One executable plays every part (`App/main.swift`):
   only Pico, signed by our team, or Pico's App Store build. It lists the
   engines from the record the build wrote, so listing them loads none. A
   model's engine starts in a process of its own when the model opens.
-- **An engine's process** (`--engine <name>`). It loads the engine's library
-  and serves that engine alone over its standard input and output, then
-  exits once its input ends: when the agent lets go of it, or ends.
+- **A worker** loads a single native library or runs the Magnitude or
+  vMLX executable. Each connection uses pipes. Closing the input releases
+  the models and ends the worker. For vMLX the agent translates the wire
+  protocol itself and supervises the helper directly, so recovery waits
+  for the process holding the model. The standalone `--engine vmlx`
+  command runs the same adapter for diagnostics.
 
 After a crash nothing waits for the person: `ProcessEngine` runs a request
 that hadn't produced anything again on the model reopened in a new process,
@@ -35,29 +37,79 @@ another one crashed first waits for that one's engine processes to exit
 (`ProcessRecord`), since their models may still hold memory that Pico counts
 as taken.
 
-All three carry the app's signature, its sandbox and its app group, so the
-engines read Pico's models in the group's container by path. The sandbox is
-what lets them in: macOS keeps an app group's container from a process outside
-the sandbox until the person allows it, and it can't ask them about an agent
-running in the background, so it refuses. The sandbox also keeps the engines
-out of models anywhere else, such as the Hugging Face cache.
+The app and agent have the same sandbox and app group. Helpers inherit the
+sandbox. Keep model files in Pico's shared app-group library. An external
+folder authorized by Pico's bookmark or a Hugging Face cache may be
+inaccessible to a background worker.
 
 ## Engines
 
-| Engine | Library | Built from |
-|---|---|---|
-| mlx-serve | `libPicoMlxServe.dylib` and `mlx.metallib` | the PicoMLX mlx-serve fork's `pico-lib` step |
+Choose each engine independently with an absolute path on the **EngineRouterApp**
+target. Empty settings produce an app without inference workers. Keep all the
+listed companion inputs out of Pico Server.
 
-The build embeds an engine when it has its library: set `MLX_SERVE_LIBRARY`
-to the `libPicoMlxServe.dylib` to embed, with its `mlx.metallib` beside it.
-Both go in `Contents/Frameworks`, signed like the app. The build then runs
-each embedded engine once, in a process of its own, to write
-`Contents/Resources/engines.json`, the record the agent lists engines from.
+| Engine | Build setting | Staged files |
+|---|---|---|
+| [mlx-serve](../README.md#building-the-mlx-serve-library) | `MLX_SERVE_LIBRARY` | `libPicoMlxServe.dylib` with `mlx.metallib` and `MLXServe-Licenses/` |
+| [TensorFold](../Helpers/TensorFold/README.md) | `TENSORFOLD_LIBRARY` | `libPicoTensorFold.dylib` with `TensorFold-Licenses/` |
+| [Magnitude](../Helpers/Magnitude/README.md) | `MAGNITUDE_WORKER` | `enginerouter-magnitude` with `Magnitude-LICENSE.txt` |
+| [vMLX](../Helpers/VMLX/) | `VMLX_HELPER` | `enginerouter-vmlx-helper` with both SwiftPM resource bundles, `libswiftCompatibilitySpan.dylib` and `VMLX-Licenses/` |
+| [Local Code](../Helpers/LocalCode/README.md) | `LOCAL_CODE_LIBRARY` | `PicoLocalCodeNative.dylib` with `LocalCode-Licenses/` |
+
+For mlx-serve, copy the fork's `LICENSE`, `LICENSE-APACHE-2.0` and `NOTICE`
+from the same source revision into `MLXServe-Licenses/` beside the library.
+Local Code is a separate opt-in build setting for development. See the
+[licence note](../README.md#licence-note) before distributing a build with
+the GPL-3.0 library. Leave that setting empty for the standard build below.
+
+For example, from the EngineRouter checkout on Apple silicon, use a fresh
+output directory and the toolchains in the individual build guides. The
+project uses automatic signing. Add `-allowProvisioningUpdates` for initial
+provisioning when needed.
 
 ```sh
+out="$(mktemp -d /private/tmp/pico-engines.XXXXXX)"
+bash Helpers/TensorFold/build.sh "$out/tf"
+bash Helpers/Magnitude/build.sh "$out/magnitude"
+bash Helpers/VMLX/build.sh "$out/vmlx"
 xcodebuild -project EngineApp/EngineRouter.xcodeproj -scheme EngineRouterApp \
-    -allowProvisioningUpdates -onlyUsePackageVersionsFromResolvedFile MLX_SERVE_LIBRARY=/path/to/libPicoMlxServe.dylib build
+    -configuration Release -destination 'platform=macOS,arch=arm64' \
+    -derivedDataPath "$out/Derived" -onlyUsePackageVersionsFromResolvedFile \
+    MLX_SERVE_LIBRARY=/path/to/libPicoMlxServe.dylib \
+    TENSORFOLD_LIBRARY="$out/tf/libPicoTensorFold.dylib" \
+    MAGNITUDE_WORKER="$out/magnitude/enginerouter-magnitude" \
+    VMLX_HELPER="$out/vmlx/enginerouter-vmlx-helper" build
+app="$out/Derived/Build/Products/Release/EngineRouter.app"
+codesign --verify --deep --strict "$app"
+plutil -p "$app/Contents/Resources/engines.json"
 ```
+
+The embed phase removes omitted engines, asks each configured worker for
+its descriptor, then signs the helpers with sandbox inheritance. The build
+fails if it cannot generate the record. The window and the agent use the
+same record, filtered for the running OS. TensorFold requires macOS 26,
+mlx-serve requires 26.2 and Local Code requires 27. The host targets macOS 15. Test on the target OS
+and hardware before distributing a build.
+
+To check a packaged engine without adding a login item, run from the package
+root with a checkpoint the signed sandbox can read. Use `tensorfold`, `vmlx`
+or `mlx-serve` with compatible MLX weights. For `magnitude`, follow the
+[GGUF folder instructions](../Helpers/Magnitude/README.md#prepare-a-local-model).
+For `local-code`, the packaged test opens a native checkpoint and counts
+chat tokens. The PicoCore companion tests exercise full chat generation.
+
+```sh
+TEST_RUNNER_ENGINEROUTER_ENGINE_APP="$app" \
+TEST_RUNNER_ENGINEROUTER_ENGINE_APP_ENGINE=tensorfold \
+TEST_RUNNER_ENGINEROUTER_ENGINE_APP_MODEL_DIR="/path/to/shared/model" \
+xcodebuild -scheme EngineRouter-Package -destination 'platform=macOS,arch=arm64' \
+    -only-testing:EngineRouterTests/EngineAppLiveTests test
+```
+
+Open the separately installed app once to register its agent. If macOS asks,
+enable it in Login Items. Pick the active engine in Pico Server under
+**Settings → Engines**. The menu in **Settings → Models** filters the
+download list. Only the selected engine serves chat. Embeddings stay on MLX.
 
 The Xcode project's `project.xcworkspace/xcshareddata/swiftpm/Package.resolved`
 shares the root package's pins and adds Sparkle for the app. When changing a
@@ -85,7 +137,7 @@ the background agent needs to open the app for update checks.
 ### Publish a stable app update
 
 1. Increment the integer build number for each release. Archive the Release
-   app with `MLX_SERVE_LIBRARY` set, export with Developer ID, notarize and
+   app with the desired engine settings, export with Developer ID, notarize and
    staple the ticket. Install the first updater-enabled release manually.
 2. On the release Mac, use the Sparkle tools from the project's resolved
    `SourcePackages/artifacts/sparkle/Sparkle/bin` directory. The signing key

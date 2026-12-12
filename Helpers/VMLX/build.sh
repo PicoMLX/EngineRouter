@@ -22,7 +22,7 @@ dependency="$build/SourcePackages/checkouts/vmlx-swift"
     git apply --unidiff-zero "$here/stop-tokens.patch"
 )
 printf 'let picoVMLXRevision = "%s"\n' "$revision" > Sources/EngineRouterVMLXService/Revision.swift
-xcodebuild build "${options[@]}" -configuration Release -jobs 12 \
+xcodebuild build "${options[@]}" -configuration Release -jobs "${VMLX_BUILD_JOBS:-12}" \
     'OTHER_SWIFT_FLAGS=$(inherited) -DPICO_VMLX_COMPANION'
 products="$build/Derived/Build/Products/Release"
 cp "$products/enginerouter-vmlx-helper" "$output/"
