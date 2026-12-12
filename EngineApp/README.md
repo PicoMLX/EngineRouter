@@ -1,7 +1,7 @@
 # The engine app
 
 A Mac app that serves EngineRouter's engines to Pico over XPC, so that Pico
-can run engines that don't ship inside it. It isn't sandboxed and isn't
+can run engines that don't ship inside it. It is sandboxed but isn't
 submitted to the App Store; it is signed with Developer ID and notarized.
 Pico finds it through the app group they share.
 
@@ -35,8 +35,12 @@ another one crashed first waits for that one's engine processes to exit
 (`ProcessRecord`), since their models may still hold memory that Pico counts
 as taken.
 
-All three carry the app's signature and its app group, so the engines read
-Pico's models in the group's container by path.
+All three carry the app's signature, its sandbox and its app group, so the
+engines read Pico's models in the group's container by path. The sandbox is
+what lets them in: macOS keeps an app group's container from a process outside
+the sandbox until the person allows it, and it can't ask them about an agent
+running in the background, so it refuses. The sandbox also keeps the engines
+out of models anywhere else, such as the Hugging Face cache.
 
 ## Engines
 

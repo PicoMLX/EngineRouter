@@ -2,6 +2,7 @@
 import EngineRouter
 @testable import EngineRouterRemote
 import Foundation
+import Security
 import Synchronization
 import Testing
 
@@ -45,6 +46,22 @@ struct EngineAppLiveTests {
             started?.processes.withLock { $0.append(process) }
             return process
         }
+    }
+
+    /// macOS keeps Pico's group container from an agent outside the sandbox,
+    /// so an unsandboxed build's engines can't read Pico's models.
+    @Test("The app is sandboxed in Pico's app group")
+    func theAppIsSandboxedInPicosGroup() throws {
+        var code: SecStaticCode?
+        #expect(SecStaticCodeCreateWithPath(try app as CFURL, [], &code) == errSecSuccess)
+        var information: CFDictionary?
+        #expect(
+            SecCodeCopySigningInformation(try #require(code), SecCSFlags(rawValue: kSecCSSigningInformation), &information)
+                == errSecSuccess)
+        let signing = try #require(information as? [String: Any])
+        let entitlements = try #require(signing[kSecCodeInfoEntitlementsDict as String] as? [String: Any])
+        #expect(entitlements["com.apple.security.app-sandbox"] as? Bool == true)
+        #expect(entitlements["com.apple.security.application-groups"] as? [String] == ["group.com.starlingprotocol.pico"])
     }
 
     @Test("The build's record describes mlx-serve as the library does")
