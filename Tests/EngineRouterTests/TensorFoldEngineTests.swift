@@ -119,11 +119,13 @@ struct TensorFoldModelTests {
         #expect(try await model().detokenize([1, 2, 3]) == "a\u{0}b")
     }
 
-    @Test
-    func aLimitOfNoTokensFinishesWithoutReachingTheEngine() async throws {
+    @Test(arguments: [0, -1, Int.min])
+    func aNonpositiveLimitFinishesWithoutReachingTheEngine(limit: Int) async throws {
         FakeLibrary.submits.withLock { $0 = 0 }
+        let model = model()
+        let request = EngineRequest(promptTokens: [1, 2], maxTokens: limit)
         var events: [EngineEvent] = []
-        for try await event in model().generate(EngineRequest(promptTokens: [1, 2], maxTokens: 0)) {
+        for try await event in model.generate(request) {
             events.append(event)
         }
 
@@ -131,6 +133,10 @@ struct TensorFoldModelTests {
             .finished(EngineCompletion(
                 reason: .length, promptTokenCount: 0, generatedTokenCount: 0, promptTime: 0, generationTime: 0))
         ])
+        await model.close()
+        await #expect(throws: TensorFoldError.closed) {
+            for try await _ in model.generate(request) {}
+        }
         #expect(FakeLibrary.submits.withLock { $0 } == 0)
     }
 

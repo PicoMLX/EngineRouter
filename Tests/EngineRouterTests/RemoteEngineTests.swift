@@ -441,6 +441,45 @@ struct RemoteEngineTests {
         #expect(await client.next() == RemoteReply(id: 3, result: .unreadable(contractVersion: 1)))
     }
 
+    @Test("Magnitude receives signed limits and can finish a request without a token")
+    func magnitudeEmptyGeneration() async throws {
+        let worker = HandDrivenServer()
+        defer { worker.end() }
+        let connecting = Task {
+            try await RemoteEngines.connect(app: "server", toServer: worker.toServer, fromServer: worker.fromServer)
+        }
+        let hello = try #require(await worker.next())
+        worker.answer(hello.id, .hello(
+            contractVersion: RemoteContract.contractVersion, version: "1",
+            engines: [RemoteEngineDescription(StubEngine(name: "magnitude"))], closingModels: []))
+        let engine = try await connecting.value.engines[0]
+        let opening = Task { try await engine.open(model) }
+        let open = try #require(await worker.next())
+        worker.answer(open.id, .opened(model: 1, acceptsStopTokens: true, isChat: false))
+        let loaded = try await opening.value
+
+        for limit in [0, -1, Int.min] {
+            let request = EngineRequest(promptTokens: [1], maxTokens: limit, stopTokens: [])
+            let generation = Task {
+                var events: [EngineEvent] = []
+                for try await event in loaded.generate(request) { events.append(event) }
+                return events
+            }
+            let message = try #require(await worker.next())
+            #expect(message.call == .generate(model: 1, request: request))
+            // Use the Rust worker's wire format, independent of Swift's encoder.
+            worker.write(#"""
+                {"id":\#(message.id),"result":{"engineEvent":{"_0":{"finished":{"_0":{
+                    "reason":{"length":{}},"stopToken":null,"generatedTokenCount":0,
+                    "promptTokenCount":0,"cachedPromptTokenCount":0,"promptTime":0,"generationTime":0
+                }}}}}}
+                """#)
+            let events = try await generation.value
+            #expect(events == [.finished(EngineCompletion(
+                reason: .length, promptTokenCount: 0, generatedTokenCount: 0, promptTime: 0, generationTime: 0))])
+        }
+    }
+
     @Test("When the other process ends, its running requests fail, and so do later ones")
     func requestsFailWhenTheProcessEnds() async throws {
         let server = HandDrivenServer()
