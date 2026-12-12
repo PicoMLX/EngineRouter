@@ -89,6 +89,11 @@ struct EngineAppLiveTests {
         let first = try await ProcessEngineTests.collect(loaded.generate(request))
         #expect(first.last.map(ProcessEngineTests.isFinished) == true)
 
+        // Drops the prompt prefix mlx-serve kept from that request, so the
+        // next one reads the whole prompt again. From the prefix, a fast
+        // model's first token can come before the kill below, and a request
+        // that has produced tokens fails instead of running again.
+        _ = await loaded.trim(toFree: .max)
         // Ends the process while it reads the prompt, before any token.
         let reply = Task { try await ProcessEngineTests.collect(loaded.generate(request)) }
         try await Task.sleep(for: .milliseconds(50))
