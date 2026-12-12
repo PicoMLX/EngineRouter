@@ -30,6 +30,11 @@ final class TensorFoldLibrary: @unchecked Sendable {
         UnsafeMutableRawPointer?, UInt64, UnsafePointer<Int32>?, Int32, Int32, Float, Float, EventCallback?,
         UnsafeMutableRawPointer?
     ) -> Int32
+    /// Additive ABI 3 export. A stop count of -1 uses the checkpoint defaults and 0 disables them.
+    typealias SubmitWithStops = @convention(c) (
+        UnsafeMutableRawPointer?, UInt64, UnsafePointer<Int32>?, Int32, Int32, Float, Float,
+        UnsafePointer<Int32>?, Int32, EventCallback?, UnsafeMutableRawPointer?
+    ) -> Int32
     typealias Cancel = @convention(c) (UnsafeMutableRawPointer?, UInt64) -> Void
     typealias Memory = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<Int64>?) -> Int32
 
@@ -46,6 +51,8 @@ final class TensorFoldLibrary: @unchecked Sendable {
     let tokenize: Tokenize
     let detokenize: Detokenize
     let submit: Submit
+    let submitWithStops: SubmitWithStops?
+    let modelSupport: EngineModelSupport?
     let cancel: Cancel
     let memory: Memory
     let buildInfo: EngineBuildInfo?
@@ -79,6 +86,10 @@ final class TensorFoldLibrary: @unchecked Sendable {
         tokenize = try symbol("pico_tf_tokenize")
         detokenize = try symbol("pico_tf_detokenize")
         submit = try symbol("pico_tf_submit")
+        submitWithStops = dlsym(handle, "pico_tf_submit_with_stops_v1").map {
+            unsafeBitCast($0, to: SubmitWithStops.self)
+        }
+        modelSupport = .loadNative(from: handle, symbol: "pico_tf_model_support_v1")
         cancel = try symbol("pico_tf_cancel")
         memory = try symbol("pico_tf_memory")
         buildInfo = .loadNative(from: handle, symbol: "pico_tf_build_info_v1")
@@ -87,7 +98,8 @@ final class TensorFoldLibrary: @unchecked Sendable {
     /// The entry points themselves, for tests that have no library file.
     init(
         canServe: CanServe, loadBytes: LoadBytes, open: Open, close: Close, tokenize: Tokenize,
-        detokenize: Detokenize, submit: Submit, cancel: Cancel, memory: Memory
+        detokenize: Detokenize, submit: Submit, cancel: Cancel, memory: Memory,
+        submitWithStops: SubmitWithStops? = nil, modelSupport: EngineModelSupport? = nil
     ) {
         self.canServe = canServe
         self.loadBytes = loadBytes
@@ -96,6 +108,8 @@ final class TensorFoldLibrary: @unchecked Sendable {
         self.tokenize = tokenize
         self.detokenize = detokenize
         self.submit = submit
+        self.submitWithStops = submitWithStops
+        self.modelSupport = modelSupport
         self.cancel = cancel
         self.memory = memory
         self.buildInfo = nil

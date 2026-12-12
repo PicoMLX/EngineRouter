@@ -195,7 +195,19 @@ actor Server {
 
         switch request.op {
         case "hello":
+            #if PICO_VMLX_COMPANION
+            // Optional fields on protocol 1. Only a helper that can also
+            // report the batch engine's actual stops offers catalog models.
+            let types = await LLMTypeRegistry.shared.registeredModelTypes
+            knownModelTypes = types
+            reply(id, [
+                "protocol": protocolVersion, "engine": engineDescription,
+                "modelSupport": ["architectures": types.sorted(), "weightFormats": ["affine", "unquantized"]],
+                "buildInfo": ["revision": picoVMLXRevision, "dirty": true] as [String: Any],
+            ])
+            #else
             reply(id, ["protocol": protocolVersion, "engine": engineDescription])
+            #endif
 
         case "canServe":
             guard let directory = request.directory else { return fail(id, "missing \"directory\"") }
@@ -337,7 +349,14 @@ actor Server {
             }
             models[handle] = model
             log("opened model \(handle): \(facts.url.path)")
+            #if PICO_VMLX_COMPANION
+            // submit() checks these IDs on every decode path. The set may
+            // include inferred turn markers beyond the checkpoint's EOS.
+            let stops = await engine.picoStopTokenIDs
+            reply(id, ["model": handle, "stopTokens": stops.sorted()])
+            #else
             reply(id, ["model": handle])
+            #endif
         } catch {
             fail(id, "open failed: \(error)")
         }

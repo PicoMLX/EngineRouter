@@ -19,9 +19,19 @@ public struct TensorFoldEngine: InferenceEngine {
 
     public var buildInfo: EngineBuildInfo? { library.buildInfo }
 
+    /// Pico's token loop needs the exact stop set. Older ABI 3 builds remain
+    /// usable directly, but must not offer catalog models they cannot serve.
+    public var modelSupport: EngineModelSupport? {
+        library.submitWithStops == nil ? nil : library.modelSupport
+    }
+
     /// - Parameter libraryURL: The `libPicoTensorFold.dylib` to load.
     public init(libraryURL: URL) throws {
         library = try TensorFoldLibrary(url: libraryURL)
+    }
+
+    init(library: TensorFoldLibrary) {
+        self.library = library
     }
 
     public func canServe(_ model: EngineModel) async -> Bool {
@@ -29,6 +39,10 @@ public struct TensorFoldEngine: InferenceEngine {
     }
 
     public func loadBytes(_ model: EngineModel) async throws -> Int {
+        // The library's size estimate alone accepts any nonempty directory.
+        guard await canServe(model) else {
+            throw TensorFoldError.model("TensorFold doesn't support the model or weight format in \(model.directory.lastPathComponent).")
+        }
         let bytes = model.directory.path.withCString { library.loadBytes($0) }
         guard bytes > 0 else {
             throw TensorFoldError.model("\(model.directory.lastPathComponent) holds no model TensorFold runs.")
@@ -111,6 +125,8 @@ final class TensorFoldModel: LoadedModel {
         }
     }
 
+    var acceptsStopTokens: Bool { library.submitWithStops != nil }
+
     /// A request that sets no `temperature`, or sets 0, picks the most likely
     /// token. Requests to one model run together in the engine's lanes.
     func generate(_ request: EngineRequest) -> AsyncThrowingStream<EngineEvent, any Error> {
@@ -130,6 +146,13 @@ final class TensorFoldModel: LoadedModel {
         let prompt = request.promptTokens.map { Int32(clamping: $0) }
         // 0 leaves the limit to the engine.
         let maxTokens = Int32(clamping: request.maxTokens ?? 0)
+        let stops = acceptsStopTokens ? (request.stopTokens ?? []).sorted() : []
+        guard stops.allSatisfy({ $0 >= 0 && Int32(exactly: $0) != nil }) else {
+            continuation.finish(throwing: TensorFoldError.generationFailed)
+            return stream
+        }
+        let stopIDs = stops.map(Int32.init)
+        let stopCount = request.stopTokens == nil ? -1 : Int32(stopIDs.count)
         // The library's final callback releases this reference.
         let context = Unmanaged.passRetained(Request(continuation: continuation))
 
@@ -137,19 +160,25 @@ final class TensorFoldModel: LoadedModel {
             guard state.closing == nil else { return .failure(.closed) }
             let id = state.nextID
             state.nextID += 1
+            let callback: TensorFoldLibrary.EventCallback = { context, tokens, count, status, usage in
+                let request = Unmanaged<Request>.fromOpaque(context!)
+                if status < 0 {
+                    request.takeUnretainedValue().deliver(tokens, count)
+                } else {
+                    request.takeRetainedValue().finish(status, usage)
+                }
+            }
             // A negative value leaves the setting to the engine.
-            let refused = library.submit(
-                handle.pointer, id, prompt, Int32(prompt.count), maxTokens, request.temperature ?? -1,
-                request.topP ?? -1,
-                { context, tokens, count, status, usage in
-                    let request = Unmanaged<Request>.fromOpaque(context!)
-                    if status < 0 {
-                        request.takeUnretainedValue().deliver(tokens, count)
-                    } else {
-                        request.takeRetainedValue().finish(status, usage)
-                    }
-                },
-                context.toOpaque())
+            let refused: Int32
+            if let submit = library.submitWithStops {
+                refused = submit(
+                    handle.pointer, id, prompt, Int32(prompt.count), maxTokens, request.temperature ?? -1,
+                    request.topP ?? -1, stopIDs, stopCount, callback, context.toOpaque())
+            } else {
+                refused = library.submit(
+                    handle.pointer, id, prompt, Int32(prompt.count), maxTokens, request.temperature ?? -1,
+                    request.topP ?? -1, callback, context.toOpaque())
+            }
             return refused == 0 ? .success(id) : .failure(.generationFailed)
         }
         switch submitted {
