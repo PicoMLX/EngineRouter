@@ -26,6 +26,15 @@ struct TensorFoldEngineTests {
 struct TensorFoldModelTests {
     private enum FakeLibrary {
         static let submits = Mutex(0)
+        static let stops = Mutex<[[Int32]?]>([])
+        static let support = EngineModelSupport(architectures: ["qwen3_5"], weightFormats: ["affine"])
+        static let submitWithStops: TensorFoldLibrary.SubmitWithStops = {
+            _, _, _, _, _, _, _, ids, count, callback, context in
+            let stops = count < 0 ? nil : Array(UnsafeBufferPointer(start: ids, count: Int(count)))
+            FakeLibrary.stops.withLock { $0.append(stops) }
+            FakeLibrary.usage.withUnsafeBufferPointer { callback?(context, nil, 0, 3, $0.baseAddress) }
+            return 0
+        }
         /// What the fake engine reports: 4 tokens generated, stopped by token 9.
         static let usage: [Int64] = [1, 0, 4, 10, 20, 9]
         static let closeMayFinish = DispatchSemaphore(value: 0)
@@ -33,9 +42,13 @@ struct TensorFoldModelTests {
         static let text: [UInt8] = Array("a\u{0}b".utf8)
     }
 
-    private func model(close: @escaping TensorFoldLibrary.Close = { _ in }) -> TensorFoldModel {
-        let library = TensorFoldLibrary(
-            canServe: { _ in 1 }, loadBytes: { _ in 1 }, open: { _, _, _ in nil }, close: close,
+    private func library(
+        canServe: @escaping TensorFoldLibrary.CanServe = { _ in 1 },
+        close: @escaping TensorFoldLibrary.Close = { _ in },
+        submitWithStops: TensorFoldLibrary.SubmitWithStops? = nil
+    ) -> TensorFoldLibrary {
+        TensorFoldLibrary(
+            canServe: canServe, loadBytes: { _ in 1 }, open: { _, _, _ in nil }, close: close,
             // One token per byte of the text it is handed.
             tokenize: { _, text, length, out, capacity in
                 if let text, let out {
@@ -58,8 +71,42 @@ struct TensorFoldModelTests {
                 FakeLibrary.usage.withUnsafeBufferPointer { callback?(context, nil, 0, maxTokens == 2 ? 3 : 0, $0.baseAddress) }
                 return 0
             },
-            cancel: { _, _ in }, memory: { _, _ in 1 })
+            cancel: { _, _ in }, memory: { _, _ in 1 },
+            submitWithStops: submitWithStops, modelSupport: FakeLibrary.support)
+    }
+
+    private func model(close: @escaping TensorFoldLibrary.Close = { _ in }) -> TensorFoldModel {
+        let library = library(close: close)
         return TensorFoldModel(library: library, handle: ModelHandle(pointer: UnsafeMutableRawPointer(bitPattern: 1)!))
+    }
+
+    @Test
+    func catalogRequiresStopTokenSupportAndGenerationPreservesEveryStopPolicy() async throws {
+        #expect(TensorFoldEngine(library: library()).modelSupport == nil)
+        #expect(!model().acceptsStopTokens)
+        let library = library(submitWithStops: FakeLibrary.submitWithStops)
+        #expect(TensorFoldEngine(library: library).modelSupport == FakeLibrary.support)
+        let model = TensorFoldModel(library: library, handle: ModelHandle(pointer: UnsafeMutableRawPointer(bitPattern: 1)!))
+        #expect(model.acceptsStopTokens)
+
+        FakeLibrary.stops.withLock { $0 = [] }
+        let policies: [Set<Int>?] = [nil, [], [13, 7]]
+        for policy in policies {
+            for try await _ in model.generate(EngineRequest(promptTokens: [1], stopTokens: policy)) {}
+        }
+        #expect(FakeLibrary.stops.withLock { $0 } == [nil, [], [7, 13]])
+        await #expect(throws: TensorFoldError.generationFailed) {
+            for try await _ in model.generate(EngineRequest(promptTokens: [1], stopTokens: [Int.max])) {}
+        }
+        #expect(FakeLibrary.stops.withLock { $0.count } == 3)
+        await model.close()
+    }
+
+    @Test
+    func aDirectorySizeDoesNotMakeAnUnsupportedModelLoadable() async {
+        let engine = TensorFoldEngine(library: library(canServe: { _ in 0 }))
+        let model = EngineModel(id: "unsupported", directory: URL(fileURLWithPath: "/unsupported"))
+        await #expect(throws: TensorFoldError.self) { try await engine.loadBytes(model) }
     }
 
     @Test
@@ -178,6 +225,20 @@ struct TensorFoldLiveTests {
         #expect(one.tokens == two.tokens)
         #expect(one.completion?.reason == .length)
         #expect(one.completion?.generatedTokenCount == 8)
+
+        if try engine.modelSupport != nil {
+            #expect(loaded.acceptsStopTokens)
+            let firstToken = try #require(one.tokens.first)
+            let stopped = try await run(
+                loaded, EngineRequest(promptTokens: prompt, maxTokens: 8, temperature: 0, stopTokens: [firstToken]))
+            #expect(stopped.tokens.isEmpty)
+            #expect(stopped.completion?.reason == .stop)
+            #expect(stopped.completion?.stopToken == firstToken)
+            let unlimited = try await run(
+                loaded, EngineRequest(promptTokens: prompt, maxTokens: 8, temperature: 0, stopTokens: []))
+            #expect(unlimited.tokens == one.tokens)
+            #expect(unlimited.completion?.reason == .length)
+        }
 
         await router.close("tensorfold-live", on: "tensorfold")
         #expect(await router.status().isEmpty)

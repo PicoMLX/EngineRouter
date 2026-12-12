@@ -1,0 +1,14 @@
+--- a/engine/src/worker/binding.rs
++++ b/engine/src/worker/binding.rs
+@@ -44,7 +44,10 @@
+     ) -> Result<GenerationSeed, String> {
+         let tokenizer = &self.tokenizer;
+         if options.vocabulary != self.vocabulary.projection()
+-            || &options.stop_tokens != tokenizer.stop_tokens()
++            // EngineRouter handles termination in its host so it can return
++            // the selected stop ID. Grammar-bound calls retain native stops.
++            || ((constraint.is_some() || !options.stop_tokens.is_empty())
++                && &options.stop_tokens != tokenizer.stop_tokens())
+             || &options.suppressed_tokens != tokenizer.suppressed_tokens()
+             || tokens.iter().any(|token| {
+                 token.0 as usize >= tokenizer.vocabulary()

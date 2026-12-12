@@ -16,14 +16,18 @@ import Synchronization
 public struct VMLXEngine: InferenceEngine {
     public let name = "vmlx"
     public let isExclusive = false
+    public let modelSupport: EngineModelSupport?
+    public let buildInfo: EngineBuildInfo?
 
     private let helper: Helper
 
     /// Starts the helper and checks that it speaks this adapter's protocol.
     ///
-    /// - Parameter helperURL: The `enginerouter-vmlx-helper` executable, with
-    ///   the resource bundle it was built with beside it.
-    public init(helperURL: URL) async throws {
+    /// - Parameters:
+    ///   - helperURL: The `enginerouter-vmlx-helper` executable, with the resource bundle beside it.
+    ///   - onUnexpectedExit: Invoked once if communication fails after the
+    ///     greeting, before pending calls fail. Never called on normal shutdown.
+    public init(helperURL: URL, onUnexpectedExit: (@Sendable () -> Void)? = nil) async throws {
         let process = Process()
         process.executableURL = helperURL
         let toHelper = Pipe()
@@ -38,7 +42,7 @@ public struct VMLXEngine: InferenceEngine {
         try await self.init(
             connection: HelperConnection(
                 toHelper: toHelper.fileHandleForWriting, fromHelper: fromHelper.fileHandleForReading),
-            host: process)
+            host: process, onUnexpectedExit: onUnexpectedExit)
     }
 
     /// Starts a session with the helper's XPC service, which an app in the
@@ -101,14 +105,21 @@ public struct VMLXEngine: InferenceEngine {
 
     /// An engine over a connection that is already open. Tests pass one whose
     /// other end stands in for the helper, and nothing that hosts it.
-    init(connection: HelperConnection, host: sending AnyObject? = nil) async throws {
+    init(
+        connection: HelperConnection, host: sending AnyObject? = nil,
+        onUnexpectedExit: (@Sendable () -> Void)? = nil
+    ) async throws {
         helper = Helper(connection: connection, host: host)
-        let version = try await connection.call("hello").protocol
+        let greeting = try await connection.call("hello")
+        let version = greeting.protocol
         guard version == HelperConnection.protocolVersion else {
             throw VMLXError.launch(
                 "The vmlx helper speaks protocol \(version.map(String.init) ?? "unknown"); this adapter needs "
                     + "\(HelperConnection.protocolVersion). Rebuild it.")
         }
+        modelSupport = greeting.modelSupport
+        buildInfo = greeting.buildInfo
+        if let onUnexpectedExit { try connection.observeExit(onUnexpectedExit) }
     }
 
     public func canServe(_ model: EngineModel) async -> Bool {
@@ -123,10 +134,11 @@ public struct VMLXEngine: InferenceEngine {
     }
 
     public func open(_ model: EngineModel) async throws -> any LoadedModel {
-        guard let handle = try await helper.connection.call("open", ["directory": model.directory.path]).model else {
+        let opened = try await helper.connection.call("open", ["directory": model.directory.path])
+        guard let handle = opened.model else {
             throw VMLXError.helper("The vmlx helper opened no model.")
         }
-        return VMLXModel(helper: helper, handle: handle)
+        return VMLXModel(helper: helper, handle: handle, stops: opened.stopTokens)
     }
 }
 
@@ -162,13 +174,19 @@ protocol VMLXHelperXPC {
 final class VMLXModel: LoadedModel {
     private let helper: Helper
     private let handle: Int
+    private let stops: Set<Int>?
     /// Set by the first `close`; every later `close` waits for the same one.
     private let closing = Mutex<Task<Void, Never>?>(nil)
 
-    init(helper: Helper, handle: Int) {
+    init(helper: Helper, handle: Int, stops: Set<Int>?) {
         self.helper = helper
         self.handle = handle
+        self.stops = stops
     }
+
+    /// Raw submit always uses the batch engine's fixed stop set. Older
+    /// helpers can't report it and leave PicoCore's compatibility check closed.
+    func stopTokens() async throws -> Set<Int>? { stops }
 
     private func connection() throws -> HelperConnection {
         guard closing.withLock({ $0 == nil }) else { throw VMLXError.closed }
