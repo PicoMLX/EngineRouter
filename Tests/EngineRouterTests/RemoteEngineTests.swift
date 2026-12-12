@@ -140,6 +140,25 @@ struct RemoteEngineTests {
         #expect(!(await remote.canServe(EngineModel(id: "b-one", directory: model.directory))))
     }
 
+    @Test("An app that shows an error's localized description shows the engine's reason")
+    func errorsReadAsTheirReason() async throws {
+        let remote = try await Self.served([StubEngine(name: "a", failsToOpen: true)])[0]
+        do {
+            _ = try await remote.open(model)
+            Issue.record("The engine opened a model it fails to open")
+        } catch {
+            #expect(error.localizedDescription == String(describing: StubError.cannotOpen))
+        }
+        let errors: [any Error & CustomStringConvertible] = [
+            RemoteEngineError.disconnected, RemoteEngineError.engineProcessEnded,
+            RemoteEngineError.stoppedAfterCrashes("a-one"), RemoteEngineError.heldByAnotherApp("com.example.other"),
+            RouterError.exclusiveConflict(openModels: ["x"]), RouterError.insufficientMemory(needed: 10, available: 5),
+        ]
+        for error in errors {
+            #expect(error.localizedDescription == error.description)
+        }
+    }
+
     @Test("A model closed through a remote engine takes no more requests, even from an engine that would still serve it")
     func aClosedModelTakesNoMoreRequests() async throws {
         let engine = StubEngine(name: "a", servesAfterClose: true)

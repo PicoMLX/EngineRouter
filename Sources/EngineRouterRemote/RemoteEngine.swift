@@ -530,7 +530,7 @@ final class RemoteConnection: Sendable {
     }
 }
 
-public enum RemoteEngineError: Error, Codable, Equatable, CustomStringConvertible {
+public enum RemoteEngineError: LocalizedError, Codable, Equatable, CustomStringConvertible {
     /// The engines' process couldn't be reached.
     case connection(String)
     /// The engines' process speaks another version of the messages.
@@ -580,5 +580,9 @@ public enum RemoteEngineError: Error, Codable, Equatable, CustomStringConvertibl
                 + "\(model) again until it's tried again or the engine app restarts."
         }
     }
+
+    /// The description, so an app that shows `localizedDescription` shows
+    /// the reason instead of the error's type and case number.
+    public var errorDescription: String? { description }
 }
 #endif
