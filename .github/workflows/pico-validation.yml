@@ -57,9 +57,9 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
-      - name: Build the separately resolved VMLX helper
+      - name: Build the companion vMLX helper and test parent exit during a load
+        env:
+          VMLX_BUILD_JOBS: "3"
         run: |
-          xcodebuild build -scheme enginerouter-vmlx-helper -configuration Release \
-            -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/helper-ci -jobs 3 \
-            -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
-            -skipMacroValidation -skipPackagePluginValidation
+          bash build.sh "$RUNNER_TEMP/vmlx"
+          python3 test_lifecycle.py "$RUNNER_TEMP/vmlx/enginerouter-vmlx-helper"

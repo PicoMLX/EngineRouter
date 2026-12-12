@@ -69,8 +69,8 @@ enum Engines {
                 execv(path, arguments)
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             case .vmlx:
-                // The adapter translates the helper's batching protocol. If
-                // the helper dies, let ProcessEngine recover both together.
+                // Standalone --engine and build-time description only.
+                // The agent supervises the helper directly in startWorker.
                 let engine = try await VMLXEngine(helperURL: url, onUnexpectedExit: { _exit(1) })
                 guard engine.modelSupport != nil else {
                     throw VMLXError.launch("Rebuild vMLX using Helpers/VMLX/build.sh.")
@@ -99,6 +99,22 @@ enum Engines {
 
     static func supportedHere(_ name: String) -> Bool {
         Kind(rawValue: name)?.supportedHere == true
+    }
+
+    static func startWorker(_ name: String, version: String, record: ProcessRecord) throws -> EngineProcess {
+        if Kind(rawValue: name) == .vmlx {
+            // This child doesn't run our --engine entry point. Check the
+            // bundle on disk as it may have been replaced since agent launch.
+            let info = Bundle.main.bundleURL.appending(path: "Contents/Info.plist")
+            guard let data = try? Data(contentsOf: info),
+                let fields = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                AppVersion.string(from: fields) == version
+            else { throw EngineAppError.updated }
+            let helper = try EngineProcess.start(executable: Kind.vmlx.url, arguments: [], record: record)
+            return VMLXEngine.supervised(helper, version: version)
+        }
+        return try EngineProcess.start(
+            executable: Bundle.main.executableURL!, arguments: ["--engine", name, version], record: record)
     }
 
     /// Serves engine `name` over standard input and output until the input
@@ -237,8 +253,9 @@ enum EngineAppError: Error, CustomStringConvertible {
 
 enum AppVersion {
     /// The app's version and build, such as `0.1.0 (1)`.
-    static var current: String {
-        let info = Bundle.main.infoDictionary ?? [:]
+    static var current: String { string(from: Bundle.main.infoDictionary ?? [:]) }
+
+    static func string(from info: [String: Any]) -> String {
         let version = info["CFBundleShortVersionString"] as? String ?? "?"
         let build = info["CFBundleVersion"] as? String ?? "?"
         return "\(version) (\(build))"

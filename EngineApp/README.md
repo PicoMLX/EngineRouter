@@ -22,11 +22,12 @@ Every role starts at `App/main.swift`.
   only Pico, signed by our team, or Pico's App Store build. It lists the
   engines from the record the build wrote, so listing them loads none. A
   model's engine starts in a process of its own when the model opens.
-- **A worker** (`--engine <name>`). The executable loads a single native
-  library, starts the vMLX helper, or replaces itself with the Magnitude
-  worker. Each connection uses pipes. Closing the input releases the models
-  and ends the worker. A broken vMLX helper connection ends its adapter
-  process so the agent can recover the pair.
+- **A worker** loads a single native library or runs the Magnitude or
+  vMLX executable. Each connection uses pipes. Closing the input releases
+  the models and ends the worker. For vMLX the agent translates the wire
+  protocol itself and supervises the helper directly, so recovery waits
+  for the process holding the model. The standalone `--engine vmlx`
+  command runs the same adapter for diagnostics.
 
 After a crash nothing waits for the person: `ProcessEngine` runs a request
 that hadn't produced anything again on the model reopened in a new process,

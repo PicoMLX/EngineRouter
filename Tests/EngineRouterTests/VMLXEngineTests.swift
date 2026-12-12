@@ -1,5 +1,6 @@
 #if os(macOS)
 import EngineRouter
+@testable import EngineRouterRemote
 import Foundation
 import Synchronization
 import Testing
@@ -75,6 +76,35 @@ private final class FakeHelper: Sendable {
 
 struct VMLXEngineTests {
     private let model = EngineModel(id: "m", directory: URL(fileURLWithPath: "/models/m"))
+
+    @Test("The agent kills a disconnected helper and waits for its actual exit", .timeLimit(.minutes(1)))
+    func supervisedHelper() async throws {
+        let requests = Pipe()
+        let replies = Pipe()
+        let killed = ExitSignal()
+        let exited = ExitSignal()
+        let helper = EngineProcess(
+            toProcess: requests.fileHandleForWriting, fromProcess: replies.fileHandleForReading,
+            exited: { await exited.wait() }, kill: { killed.signal() })
+        let worker = VMLXEngine.supervised(helper, version: "test")
+        defer { try? worker.toProcess.close() }
+        let hello = #"{"id":1,"result":{"protocol":1,"modelSupport":{"architectures":["qwen3_5"],"weightFormats":["affine"]}}}"#
+        try replies.fileHandleForWriting.write(contentsOf: HelperConnection.framed(Data(hello.utf8)))
+        let connection = try await RemoteEngines.connect(
+            app: "test", toServer: worker.toProcess, fromServer: worker.fromProcess)
+        #expect(connection.engines.map(\.name) == ["vmlx"])
+        let waited = ExitSignal()
+        let wait = Task {
+            await worker.exited()
+            waited.signal()
+        }
+        try replies.fileHandleForWriting.close()
+        await killed.wait()
+        #expect(!waited.hasSignalled)
+        exited.signal()
+        await wait.value
+        #expect(waited.hasSignalled)
+    }
 
     private func events(_ stream: AsyncThrowingStream<EngineEvent, any Error>) async throws -> [EngineEvent] {
         var events: [EngineEvent] = []
