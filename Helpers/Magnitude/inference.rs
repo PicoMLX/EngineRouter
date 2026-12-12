@@ -192,7 +192,7 @@ impl Loaded {
 #[serde(rename_all = "camelCase")]
 pub struct Generation {
     prompt_tokens: Vec<TokenId>,
-    max_tokens: Option<usize>,
+    max_tokens: Option<i64>,
     temperature: Option<f32>,
     top_p: Option<f32>,
     top_k: Option<u64>,
@@ -211,6 +211,12 @@ fn random_seed() -> Result<u64, String> {
 
 impl Generation {
     pub async fn run(self, engine: &ReadyEngine, id: u64) -> Result<Value, String> {
+        // Swift sends a signed Int. Only an omitted limit is unbounded.
+        // Finish before prefill so the prompt is not charged to the caller.
+        let limit = self.max_tokens.unwrap_or(i64::MAX);
+        if limit <= 0 {
+            return Ok(completion(0, 0, 0, None, 0.0, 0.0));
+        }
         let started = Instant::now();
         let host = engine.host();
         let prompt = self.prompt_tokens.len();
@@ -229,7 +235,7 @@ impl Generation {
             .as_ref()
             .unwrap_or_else(|| host.tokenizer().stop_tokens());
         let options = Options {
-            max_tokens: self.max_tokens.unwrap_or(i32::MAX as usize),
+            max_tokens: limit.min(i64::from(i32::MAX)) as usize,
             output_capacity: 16,
             context_limit: decoder.context_limit as usize,
             vocabulary: decoder.vocabulary as usize,
@@ -307,14 +313,34 @@ impl Generation {
         }
         // Dropping the stream cancels any remaining work after a stop ID.
         let first = first.unwrap_or_else(Instant::now);
-        let reason = if stop.is_some() {
-            json!({"stop":{}})
-        } else {
-            json!({"length":{}})
-        };
-        let result = json!({"reason":reason, "stopToken":stop, "generatedTokenCount":count,
-            "promptTokenCount":prompt.saturating_sub(cached), "cachedPromptTokenCount":cached,
-            "promptTime":first.duration_since(started).as_secs_f64(), "generationTime":first.elapsed().as_secs_f64()});
-        Ok(json!({"engineEvent":{"_0":{"finished":{"_0":result}}}}))
+        Ok(completion(
+            prompt,
+            cached,
+            count,
+            stop,
+            first.duration_since(started).as_secs_f64(),
+            first.elapsed().as_secs_f64(),
+        ))
     }
+}
+
+fn completion(
+    prompt: usize,
+    cached: usize,
+    count: usize,
+    stop: Option<TokenId>,
+    prompt_time: f64,
+    generation_time: f64,
+) -> Value {
+    let reason = if stop.is_some() {
+        json!({"stop":{}})
+    } else {
+        json!({"length":{}})
+    };
+    let result = json!({
+        "reason": reason, "stopToken": stop, "generatedTokenCount": count,
+        "promptTokenCount": prompt.saturating_sub(cached), "cachedPromptTokenCount": cached,
+        "promptTime": prompt_time, "generationTime": generation_time
+    });
+    json!({"engineEvent":{"_0":{"finished":{"_0":result}}}})
 }

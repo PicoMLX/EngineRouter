@@ -6,6 +6,15 @@ of Pico Server. Public releases require Developer ID signing and notarization.
 
 The app's name and licence are placeholders until it is public.
 
+## Unit tests
+
+The shared `EngineRouterApp` scheme runs `EngineRouterAppTests` without
+launching the app or registering its agent. It includes the package tests
+in `Tests/EngineRouterTests` automatically. The two suites that import
+`EngineRouterMLX` run in the `EngineRouter-Package` job on GitHub Actions
+so the companion tests do not require Swift MLX or the Metal compiler.
+Live engine tests require their respective model and worker inputs.
+
 ## How it runs
 
 Every role starts at `App/main.swift`.
