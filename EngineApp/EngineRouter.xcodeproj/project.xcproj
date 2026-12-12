@@ -29,13 +29,17 @@
       "children": [
         { "path": "main.swift", "target-membership": [ "EngineRouterApp/compile-sources" ] },
         { "path": "Agent.swift", "target-membership": [ "EngineRouterApp/compile-sources" ] },
-        { "path": "Engines.swift", "target-membership": [ "EngineRouterApp/compile-sources" ] },
+        { "path": "Engines.swift", "target-membership": [ "EngineRouterApp/compile-sources", "EngineRouterAppTests/compile-sources" ] },
         { "path": "EngineRouterApp.swift", "target-membership": [ "EngineRouterApp/compile-sources" ] },
         { "path": "Info.plist" },
         { "path": "EngineRouter.entitlements" },
         { "path": "Worker.entitlements" },
         { "path": "com.starlingprotocol.enginerouter.agent.plist" },
       ],
+    }, {
+      "kind": "folder",
+      "path": "Tests",
+      "target-membership": [ "EngineRouterAppTests" ],
     }, {
       "kind": "folder",
       "path": "../Tests/EngineRouterTests",

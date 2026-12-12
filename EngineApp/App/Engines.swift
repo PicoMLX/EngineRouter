@@ -183,6 +183,10 @@ enum EngineRecord {
         guard let url = Bundle.main.url(forResource: "engines", withExtension: "json"),
             let data = try? Data(contentsOf: url)
         else { return [] }
+        return decode(data)
+    }
+
+    static func decode(_ data: Data) -> [RemoteEngineDescription] {
         let record = (try? JSONDecoder().decode([RemoteEngineDescription].self, from: data)) ?? []
         return record.filter { Engines.supportedHere($0.name) }
     }
@@ -211,6 +215,10 @@ enum EngineRecord {
         let data = try output.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw EngineAppError.notDescribed(name) }
+        return try decodeDescription(data, for: name)
+    }
+
+    static func decodeDescription(_ data: Data, for name: String) throws -> RemoteEngineDescription {
         let description = try JSONDecoder().decode(RemoteEngineDescription.self, from: data)
         guard description.name == name else { throw EngineAppError.notDescribed(name) }
         return description
