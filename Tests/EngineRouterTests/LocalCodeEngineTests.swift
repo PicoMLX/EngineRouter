@@ -7,11 +7,11 @@ import Testing
 @testable import EngineRouterLocalCode
 
 struct LocalCodeModelFilesTests {
-    /// A directory holding empty files with these names, removed when the test ends.
+    /// A directory holding one-byte files with these names, removed when the test ends.
     private func directory(_ names: [String]) throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        for name in names { try Data().write(to: directory.appendingPathComponent(name)) }
+        for name in names { try Data([1]).write(to: directory.appendingPathComponent(name)) }
         return directory
     }
 
@@ -68,12 +68,87 @@ struct LocalCodeModelFilesTests {
         ["glm_5.3_flash_i4x.ckpt.78e1a4.xet-partial"],  // a download still under way
         ["glm_5.3_flash_i4x.ckpt", "glm_5.3_flash_i2x.ckpt"],  // two GLM checkpoints
         ["glm_5.3_flash_dflash2_i5x.ckpt"],  // a drafter alone
+        ["a.engram", "a.ckpt", "glm_5.3_flash_i4x.ckpt"],  // mixed families
+        ["a.engram", "a.ckpt", "a_dspark.ckpt", "b_dspark.ckpt"],
+        ["a_dspark.engram", "a_dspark.ckpt"],
+        ["a.engram", "a.ckpt", "model.gguf"],
+        ["glm_5.3_flash.ckpt", "model.safetensors"],
+        ["glm_5.3_flash.ckpt", "glm_5.3_flash_dflash_1.ckpt", "glm_5.3_flash_dflash_2.ckpt"],
     ])
     func otherDirectoriesAreNotLocalCodeModels(names: [String]) throws {
         let directory = try directory(names)
         defer { try? FileManager.default.removeItem(at: directory) }
 
         #expect(ModelFiles(directory: directory) == nil)
+    }
+
+    @Test
+    func emptyAndLinkedCheckpointsAreRefused() throws {
+        let directory = try directory(["a.engram", "a.ckpt"])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let draft = directory.appendingPathComponent("a_dspark.ckpt")
+        try FileManager.default.createSymbolicLink(
+            at: draft, withDestinationURL: directory.appendingPathComponent("a.ckpt"))
+        #expect(ModelFiles(directory: directory) == nil)
+        try FileManager.default.removeItem(at: draft)
+        try Data().write(to: draft)
+        #expect(ModelFiles(directory: directory) == nil)
+    }
+
+    @Test
+    func aCheckpointMustBeAFile() throws {
+        let directory = try directory(["a.engram"])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(
+            at: directory.appendingPathComponent("a.ckpt"), withIntermediateDirectories: false)
+        #expect(ModelFiles(directory: directory) == nil)
+    }
+
+    @Test
+    func theCatalogRequiresNativeChatAndCountingAndReportsOnlyFamiliesTheLibraryCanOpen() async throws {
+        let ds = try directory(["a.engram", "a.ckpt"])
+        defer { try? FileManager.default.removeItem(at: ds) }
+        let glm = try directory(["glm_5.3_flash.ckpt"])
+        defer { try? FileManager.default.removeItem(at: glm) }
+        let deepSeek = EngineModel(id: "ds", directory: ds)
+        let flash = EngineModel(id: "glm", directory: glm)
+        let open: LocalCodeLibrary.Open = { _, _, _, _, _ in UnsafeMutableRawPointer(bitPattern: 1) }
+        let chat: LocalCodeLibrary.Chat = { _, _, _, _ in 0 }
+        let count: LocalCodeLibrary.CountChatTokens = { _, _, _, _ in 18 }
+        func engine(
+            openAnyFamily: LocalCodeLibrary.Open? = nil, chat: LocalCodeLibrary.Chat? = nil,
+            countChatTokens: LocalCodeLibrary.CountChatTokens? = nil
+        ) -> LocalCodeEngine {
+            LocalCodeEngine(library: LocalCodeLibrary(
+                open: open, openAnyFamily: openAnyFamily, close: { _ in }, residentBytes: { _ in 200 },
+                tokenize: { _, _, _, _ in 0 }, detokenize: { _, _, _, _ in 0 },
+                generateTokens: { _, _, _, _, _, _, _, _ in 0 },
+                chat: chat, countChatTokens: countChatTokens))
+        }
+
+        let legacy = engine()
+        #expect(legacy.modelSupport == nil)
+        #expect(await legacy.canServe(deepSeek))
+        #expect(!(await legacy.canServe(flash)))
+        let missingCounter = engine(openAnyFamily: open, chat: chat)
+        #expect(missingCounter.modelSupport == nil)
+        #expect(!(await missingCounter.canServe(flash)))
+        await #expect(throws: LocalCodeLibrary.noChat) { try await missingCounter.open(flash) }
+        let deepSeekOnly = engine(chat: chat, countChatTokens: count)
+        #expect(deepSeekOnly.modelSupport == EngineModelSupport(
+            architectures: ["deepseek_v4_1"], weightFormats: ["local-code"]))
+        #expect(!(await deepSeekOnly.canServe(flash)))
+        let current = engine(openAnyFamily: open, chat: chat, countChatTokens: count)
+        #expect(current.modelSupport == EngineModelSupport(
+            architectures: ["deepseek_v4_1", "glm_5_3_flash"], weightFormats: ["local-code"]))
+        #expect(await current.canServe(deepSeek))
+        #expect(await current.canServe(flash))
+        let loaded = try await current.open(flash)
+        let chatModel = try #require(loaded as? any ChatModel)
+        let request = ChatRequest(messages: [ChatMessage(role: .user, content: "Hello")])
+        #expect(try await chatModel.countPromptTokens(request) == 18)
+        await #expect(throws: LocalCodeError.chatOnly) { try await loaded.tokenize("x") }
+        await loaded.close()
     }
 
     @Test

@@ -11,9 +11,8 @@ import Synchronization
 /// Local Code is GPL-3.0. See the licence note in the README before shipping
 /// an app that includes the library.
 ///
-/// A model directory holds one `.engram` file, the `.ckpt` checkpoint with the
-/// same base name, and optionally a DSpark drafter: a second `.ckpt` whose
-/// name contains `dspark`.
+/// A DeepSeek directory pairs a checkpoint with an Engram file. A GLM
+/// directory holds a single GLM checkpoint. Both allow one draft model.
 public struct LocalCodeEngine: InferenceEngine {
     public let name = "local-code"
     /// Local Code sizes its resident weights to the memory that is free when
@@ -24,17 +23,32 @@ public struct LocalCodeEngine: InferenceEngine {
 
     public var buildInfo: EngineBuildInfo? { library.buildInfo }
 
+    /// These identifiers describe local checkpoints without a config.json.
+    /// The companion uses native chat and token counting for both families.
+    /// Older token-only libraries still work directly with DeepSeek.
+    public var modelSupport: EngineModelSupport? {
+        guard library.chat != nil, library.countChatTokens != nil else { return nil }
+        var architectures: Set<String> = ["deepseek_v4_1"]
+        if library.openAnyFamily != nil { architectures.insert("glm_5_3_flash") }
+        return EngineModelSupport(architectures: architectures, weightFormats: ["local-code"])
+    }
+
+    init(library: LocalCodeLibrary) {
+        self.library = library
+    }
+
     /// - Parameter libraryURL: The `PicoLocalCodeNative.dylib` to load.
     public init(libraryURL: URL) throws {
         library = try LocalCodeLibrary(url: libraryURL)
     }
 
     public func canServe(_ model: EngineModel) async -> Bool {
-        ModelFiles(directory: model.directory) != nil
+        guard let files = ModelFiles(directory: model.directory) else { return false }
+        return files.servesTokens || (library.openAnyFamily != nil && modelSupport != nil)
     }
 
     public func loadBytes(_ model: EngineModel) async throws -> Int {
-        let handle = try await openHandle(model)
+        let (handle, _) = try await openHandle(model)
         return try await library.onQueue { [library] in
             defer { library.close(handle.pointer) }
             return Int(library.residentBytes(handle.pointer))
@@ -42,17 +56,17 @@ public struct LocalCodeEngine: InferenceEngine {
     }
 
     public func open(_ model: EngineModel) async throws -> any LoadedModel {
-        let handle = try await openHandle(model)
+        let (handle, servesTokens) = try await openHandle(model)
         let bytes = try await library.onQueue { [library] in Int(library.residentBytes(handle.pointer)) }
-        let servesTokens = ModelFiles(directory: model.directory)?.servesTokens ?? false
         return LocalCodeModel(library: library, handle: handle, residentBytes: bytes, servesTokens: servesTokens)
     }
 
-    private func openHandle(_ model: EngineModel) async throws -> ModelHandle {
+    private func openHandle(_ model: EngineModel) async throws -> (ModelHandle, Bool) {
         guard let files = ModelFiles(directory: model.directory) else {
             throw LocalCodeError.model("\(model.directory.lastPathComponent) holds no Local Code checkpoint.")
         }
-        // Only the entry point that opens every family takes a checkpoint without an Engram file.
+        // A GLM model has no token interface. Only open it for a chat-capable client.
+        if !files.servesTokens && modelSupport == nil { throw LocalCodeLibrary.noChat }
         guard let entryPoint = files.engram == nil ? library.openAnyFamily : library.open else {
             throw LocalCodeError.library(
                 "The Local Code library opens DeepSeek 4.1 only. Rebuild it from the fork to open GLM 5.3 Flash.")
@@ -72,7 +86,7 @@ public struct LocalCodeEngine: InferenceEngine {
             guard let pointer else {
                 throw LocalCodeError.model(string(fromUTF8: message))
             }
-            return ModelHandle(pointer: pointer)
+            return (ModelHandle(pointer: pointer), files.servesTokens)
         }
     }
 }
@@ -103,28 +117,37 @@ struct ModelFiles: Equatable {
     var servesTokens: Bool { engram != nil }
 
     init?(directory: URL) {
-        let files = (try? FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: nil)) ?? []
-        func checkpoints(_ isIncluded: (String) -> Bool) -> [URL] {
-            files.filter { $0.pathExtension == "ckpt" && isIncluded($0.lastPathComponent) }
-                .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        }
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+        guard directory.isFileURL, let files = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles),
+            !files.contains(where: { ["gguf", "safetensors"].contains($0.pathExtension.lowercased()) })
+        else { return nil }
+        let checkpoints = files.filter { $0.pathExtension == "ckpt" }
+        let glm = checkpoints.filter { $0.lastPathComponent.hasPrefix("glm_5.3_flash") }
         let engrams = files.filter { $0.pathExtension == "engram" }
-        if engrams.count == 1 {
-            let checkpoint = engrams[0].deletingPathExtension().appendingPathExtension("ckpt")
-            guard files.contains(where: { $0.lastPathComponent == checkpoint.lastPathComponent }) else { return nil }
-            self.engram = engrams[0]
+        // Never select a model or drafter by the order of the directory listing.
+        if let engram = engrams.first {
+            let checkpoint = engram.deletingPathExtension().appendingPathExtension("ckpt")
+            let drafters = checkpoints.filter { $0.lastPathComponent.contains("dspark") }
+            guard engrams.count == 1, glm.isEmpty, drafters.count <= 1,
+                !checkpoint.lastPathComponent.contains("dspark"),
+                checkpoints.contains(where: { $0.lastPathComponent == checkpoint.lastPathComponent })
+            else { return nil }
+            self.engram = engram
             self.checkpoint = checkpoint
-            self.drafter = checkpoints { $0.contains("dspark") }.first
-        } else if engrams.isEmpty {
-            let glm = checkpoints { $0.hasPrefix("glm_5.3_flash") }
+            self.drafter = drafters.first
+        } else {
             let models = glm.filter { !$0.lastPathComponent.contains("dflash") }
-            guard models.count == 1 else { return nil }
+            let drafters = glm.filter { $0.lastPathComponent.contains("dflash") }
+            guard models.count == 1, drafters.count <= 1 else { return nil }
             self.engram = nil
             self.checkpoint = models[0]
-            self.drafter = glm.first { $0.lastPathComponent.contains("dflash") }
-        } else {
-            return nil
+            self.drafter = drafters.first
+        }
+        for file in [checkpoint, engram, drafter].compactMap({ $0 }) {
+            guard let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true,
+                values.isSymbolicLink != true, (values.fileSize ?? 0) > 0
+            else { return nil }
         }
     }
 }

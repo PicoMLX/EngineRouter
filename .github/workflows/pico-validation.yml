@@ -30,6 +30,21 @@ jobs:
             -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
             -skipMacroValidation -skipPackagePluginValidation \
             -only-testing:EngineRouterTests
+      - name: Build the companion without optional native inputs
+        run: |
+          xcodebuild build -project EngineApp/EngineRouter.xcodeproj -scheme EngineRouterApp \
+            -configuration Release -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath .build/companion -jobs 3 \
+            -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
+            -skipMacroValidation -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          app = Path(".build/companion/Build/Products/Release/EngineRouter.app/Contents")
+          assert json.loads((app / "Resources/engines.json").read_text()) == []
+          assert not list((app / "Helpers").glob("enginerouter-*"))
+          assert not list((app / "Frameworks").glob("*Pico*.dylib"))
+          PY
   vmlx-helper:
     runs-on: xcode-27
     timeout-minutes: 45
@@ -42,9 +57,9 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
-      - name: Build the separately resolved VMLX helper
+      - name: Build the companion vMLX helper and test parent exit during a load
+        env:
+          VMLX_BUILD_JOBS: "3"
         run: |
-          xcodebuild build -scheme enginerouter-vmlx-helper -configuration Release \
-            -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/helper-ci -jobs 3 \
-            -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
-            -skipMacroValidation -skipPackagePluginValidation
+          bash build.sh "$RUNNER_TEMP/vmlx"
+          python3 test_lifecycle.py "$RUNNER_TEMP/vmlx/enginerouter-vmlx-helper"

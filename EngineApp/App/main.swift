@@ -1,7 +1,7 @@
 import Foundation
 
-// One executable plays every part, so each carries the app's signature and its
-// app group, and reads the models in the group's container:
+// All roles enter here. An engine can also run a bundled helper that
+// inherits the app's sandbox and access to models in the app group.
 // - the app, which a person opens to add the agent;
 // - the agent, which launchd starts when Pico connects (see Agent.swift);
 // - an engine's process, which the agent starts (see Engines.swift);

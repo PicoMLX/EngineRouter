@@ -41,9 +41,7 @@ enum Agent {
             let version = AppVersion.current
             let engines = EngineRecord.read().map { description in
                 ProcessEngine(description) {
-                    try EngineProcess.start(
-                        executable: Bundle.main.executableURL!, arguments: ["--engine", description.name, version],
-                        record: record)
+                    try Engines.startWorker(description.name, version: version, record: record)
                 }
             }
             let server = EngineServer(engines: engines, version: version)

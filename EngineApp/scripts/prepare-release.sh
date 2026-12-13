@@ -23,7 +23,7 @@ build=$(plist CFBundleVersion)
 [[ $(plist CFBundleIdentifier) == "$bundle_id" && $(plist SUFeedURL) == "$feed_url" ]] || fail "Unexpected app identity or update feed."
 [[ -x "$app/Contents/Frameworks/Sparkle.framework/Sparkle" ]] || fail "Missing Sparkle framework."
 /usr/bin/plutil -extract 0.name raw -o /dev/null "$app/Contents/Resources/engines.json" \
-    || fail "The release needs an embedded engine. Set MLX_SERVE_LIBRARY when archiving."
+    || fail "The release needs an embedded engine. See EngineApp/README.md for build settings."
 existing=$(/usr/bin/xmllint --xpath "count(/rss/channel/item/*[local-name()='version' and number(.) >= $build])" "$feed")
 [[ $existing == 0 ]] || fail "Build $build must be higher than every published build."
 

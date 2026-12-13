@@ -1,7 +1,8 @@
 # EngineRouter
 
-EngineRouter hosts on-device inference engines inside one app process and
-routes each model to the engine that can serve it.
+EngineRouter routes models to named on-device engines and tracks their
+combined memory budget. Pico keeps its default MLX path in-process and uses
+the [separate macOS companion](EngineApp/README.md) for other engines.
 
 - An **engine** keeps its own batching, scheduling and KV cache.
 - The **router** decides which engine serves a model, loads and unloads
@@ -12,9 +13,13 @@ routes each model to the engine that can serve it.
 
 ## Status
 
-Early. The engine interface, the chat-level interface, the router, and the
-MLX, Local Code, TensorFold, mlx-serve and vmlx adapters exist, and so does a
-client and server for engines in another process (`EngineRouterRemote`).
+The Swift package includes the engine and chat interfaces, a router, Swift
+adapters and the `EngineRouterRemote` transport. The companion can package
+mlx-serve, TensorFold, Magnitude and vMLX independently. Magnitude speaks the
+token protocol directly from Rust. The companion can also stage
+[Local Code](Helpers/LocalCode/README.md) for development.
+See the [companion build instructions](EngineApp/README.md#engines)
+for the pinned helpers, signing and live tests.
 
 ## Using it
 
@@ -47,13 +52,11 @@ different outcomes.
 
 A request can name the tokens its reply stops on, `stopTokens`, so the app
 that reads the reply and the engine that writes it end it on the same tokens.
-A model that `acceptsStopTokens` (so far mlx-serve's) stops on those and on no
-other; an empty set runs the reply to `maxTokens`, as for a benchmark's
-`ignore_eos`. Without a set it stops on the model's own end-of-sequence
-tokens. A model that doesn't accept a set ignores it and reports the tokens it
-stops on in `stopTokens()`, or `nil` when the engine can't say: the MLX
-adapter reports its set, and TensorFold, Osaurus's engine and Local Code
-don't yet.
+The companion builds of mlx-serve, TensorFold and Magnitude accept a
+per-request set. An empty set runs the reply to its token limit. With no
+set the engine uses its checkpoint defaults. Engines with fixed stops can
+report their IDs through `stopTokens()`. PicoCore checks these for equality
+before generating, as it does for the vMLX companion helper.
 
 A character can span several tokens, and half of one decodes to nothing or to
 U+FFFD, so decode tokens together, never one event at a time. To show text as
@@ -133,7 +136,8 @@ is sent as `reasoning_effort`, for a model whose chat format takes it.
 | [Local Code](https://github.com/drawthingsai/local-code-community) | [Our fork](https://github.com/PicoMLX/local-code-community/tree/engine-router), built locally into a dynamic library | GPL-3.0 | `EngineRouterLocalCode`, macOS only, DeepSeek 4.1 and GLM 5.3 Flash checkpoints; see the licence note |
 | [mlx-serve](https://github.com/ddalcu/mlx-serve) | [Our fork](https://github.com/PicoMLX/mlx-serve/tree/engine-router), built locally into a dynamic library with its own copy of MLX | MIT | `EngineRouterMLXServe`, macOS 26.2 or later, text only; see below |
 | [Sushi](https://github.com/beamivalice/sushi) EXL3 | Through mlx-serve's vendored EXL3 module | Via mlx-serve | In the mlx-serve library, not yet run with an EXL3 model |
-| [TensorFold](https://github.com/ashhart/TensorFold) | [Our fork](https://github.com/PicoMLX/TensorFold/tree/engine-router), built locally into a dynamic library | Apache-2.0 | `EngineRouterTensorFold`, macOS only; run against one real checkpoint so far, see below |
+| [TensorFold](https://github.com/ashhart/TensorFold) | [Pinned fork and bridge](Helpers/TensorFold/README.md) | Apache-2.0 | `EngineRouterTensorFold`, Metal, MLX affine checkpoints, macOS 26+ |
+| [Magnitude](https://github.com/magnitudedev/magnitude) | [Pinned Rust worker](Helpers/Magnitude/README.md) | Apache-2.0 | Companion process, text, one GGUF and matching Hugging Face chat files |
 | [Osaurus](https://github.com/osaurus-ai/osaurus)'s engine, [vmlx-swift](https://github.com/osaurus-ai/vmlx-swift) | [Our fork](https://github.com/PicoMLX/vmlx-swift/tree/engine-router), built into a helper process | MIT | `EngineRouterVMLX`, macOS only, text only, out of process (helper executable or XPC service); see below |
 
 Each adapter is its own library product. An app that depends only on
@@ -223,9 +227,10 @@ model's own settings.
 
 ## Building the TensorFold library
 
-`EngineRouterTensorFold` loads `libPicoTensorFold.dylib`, which you build from
-the `engine-router` branch of the fork with Xcode and
-[Zig 0.17.0](https://ziglang.org/download/), the exact version TensorFold pins:
+For Pico, use the [companion build script](Helpers/TensorFold/README.md).
+It adds the model report and per-request stop IDs the catalog needs.
+Standalone users of `EngineRouterTensorFold` can still build the original
+ABI 3 library with Xcode and Zig 0.17.0 as follows.
 
 ```sh
 git clone --branch engine-router https://github.com/PicoMLX/TensorFold.git
@@ -357,9 +362,11 @@ executable it starts and talks to over standard input and output, or, inside
 the App Store sandbox, an XPC service in the app's bundle. The messages are
 the same either way.
 
-The helper is its own package, in `Helpers/VMLX`, and depends on the
-`engine-router` branch of our fork. Build it with Xcode's build system, which
-also builds MLX's Metal library:
+For the companion, run `bash Helpers/VMLX/build.sh /absolute/build/directory`.
+This builds the pinned helper with model support and exact stop IDs. Keep
+its staged resource bundles, Swift compatibility library and licence files
+together. For standalone use, the helper is its own package in
+`Helpers/VMLX`. Xcode also builds MLX's Metal library.
 
 ```sh
 cd Helpers/VMLX

@@ -94,7 +94,7 @@ let package = Package(
         ),
         .target(
             name: "EngineRouterVMLX",
-            dependencies: ["EngineRouter"],
+            dependencies: ["EngineRouter", "EngineRouterRemote"],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],
