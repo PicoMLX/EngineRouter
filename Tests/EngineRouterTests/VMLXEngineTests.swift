@@ -97,6 +97,34 @@ struct VMLXEngineTests {
     }
 
     @Test
+    func theCompanionReportsTheHelpersCatalogAndExactStopSetPerModel() async throws {
+        let helper = FakeHelper { request, helper in
+            switch request.op {
+            case "hello":
+                helper.send(
+                    #"{"id":\#(request.id),"result":{"protocol":1,"modelSupport":{"architectures":["qwen3_5"],"weightFormats":["affine","unquantized"]},"#
+                        + #""buildInfo":{"revision":"0123456789abcdef0123456789abcdef01234567","dirty":true}}}"#)
+            case "open":
+                let stops = request.directory == "/models/m" ? "[9,12]" : "[]"
+                helper.send(#"{"id":\#(request.id),"result":{"model":\#(request.id),"stopTokens":\#(stops)}}"#)
+            case "close": helper.send(#"{"id":\#(request.id),"result":{}}"#)
+            default: break
+            }
+        }
+        let engine = try await VMLXEngine(connection: helper.connection)
+        #expect(engine.modelSupport == EngineModelSupport(
+            architectures: ["qwen3_5"], weightFormats: ["affine", "unquantized"]))
+        #expect(engine.buildInfo == EngineBuildInfo(revision: "0123456789abcdef0123456789abcdef01234567", dirty: true))
+        let loaded = try await engine.open(model)
+        let other = try await engine.open(EngineModel(id: "n", directory: URL(fileURLWithPath: "/models/n")))
+        #expect(!loaded.acceptsStopTokens)
+        #expect(try await loaded.stopTokens() == [9, 12])
+        #expect(try await other.stopTokens() == [])
+        await other.close()
+        await loaded.close()
+    }
+
+    @Test
     func theHelperAnswersWhatTheEngineAsks() async throws {
         let helper = FakeHelper.greeting { request, helper in
             switch request.op {
@@ -114,9 +142,12 @@ struct VMLXEngineTests {
         }
         let engine = try await VMLXEngine(connection: helper.connection)
 
+        #expect(engine.modelSupport == nil)
+        #expect(engine.buildInfo == nil)
         #expect(await engine.canServe(model))
         #expect(try await engine.loadBytes(model) == 4000)
         let loaded = try await engine.open(model)
+        #expect(try await loaded.stopTokens() == nil)
         #expect(try await loaded.tokenize("a\u{0}b") == [97, 0, 98])
         #expect(try await loaded.detokenize([1]) == "a\u{0}b")
         #expect(await loaded.memory() == EngineMemory(active: 100, cache: 10, peak: 100))
@@ -207,12 +238,28 @@ struct VMLXEngineTests {
             helper.send(#"{"id":\#(request.id),"event":"tokens","tokens":[5]}"#)
             helper.exit()
         }
-        let loaded = try await VMLXEngine(connection: helper.connection).open(model)
+        let exits = Mutex(0)
+        let loaded = try await VMLXEngine(
+            connection: helper.connection, onUnexpectedExit: { exits.withLock { $0 += 1 } }
+        ).open(model)
 
         await #expect(throws: VMLXError.helperExited) {
             _ = try await events(loaded.generate(EngineRequest(promptTokens: [1])))
         }
+        #expect(exits.withLock { $0 } == 1)
         await #expect(throws: VMLXError.helperExited) { try await loaded.tokenize("x") }
+        #expect(exits.withLock { $0 } == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func endingTheSessionDoesNotNotifyTheCrashSupervisor() async throws {
+        let helper = FakeHelper.greeting()
+        let exits = Mutex(0)
+        let engine = try await VMLXEngine(
+            connection: helper.connection, onUnexpectedExit: { exits.withLock { $0 += 1 } })
+        helper.connection.close()
+        await #expect(throws: VMLXError.helperExited) { try await engine.loadBytes(model) }
+        #expect(exits.withLock { $0 } == 0)
     }
 
     /// A request sent after the helper has stopped reading fails; it does not
@@ -444,6 +491,10 @@ struct VMLXLiveTests {
         #expect(turn.completion?.reason == .stop)
         #expect(turn.completion?.stopToken == endOfTurn.first)
         #expect(!turn.tokens.contains(endOfTurn[0]))
+        if router.engineModelSupport()["vmlx"] != nil {
+            let stops = try #require(try await loaded.stopTokens())
+            #expect(stops.contains(endOfTurn[0]))
+        }
 
         await router.close("vmlx-live", on: "vmlx")
         #expect(await router.status().isEmpty)

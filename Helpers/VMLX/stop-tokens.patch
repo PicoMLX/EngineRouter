@@ -1,0 +1,8 @@
+--- a/Libraries/MLXLMCommon/BatchEngine/BatchEngine.swift
++++ b/Libraries/MLXLMCommon/BatchEngine/BatchEngine.swift
+@@ -304,2 +304,5 @@
++    /// The exact set consulted by raw submit(), for Pico's compatibility check.
++    public var picoStopTokenIDs: Set<Int> { stopTokenIDs }
++
+     /// Set of token IDs that signal end of generation for this model.
+     private let stopTokenIDs: Set<Int>

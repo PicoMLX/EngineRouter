@@ -1,0 +1,69 @@
+--- a/zig/src/capi/pico.zig
++++ b/zig/src/capi/pico.zig
+@@ -120,2 +120,3 @@
+         h.unlock();
++        gpa.free(job.request.eos);
+         gpa.free(job.request.prompt);
+@@ -346,3 +347,3 @@
+ export fn pico_tf_build_info_v1() ?[*:0]const u8 {
+-    return if (comptime @import("pico_build_info").json) |json| std.fmt.comptimePrint("{s}", .{json}) else null;
++    return @embedFile("pico-origin.json");
+ }
+@@ -431,2 +432,28 @@
+ export fn pico_tf_submit(handle: ?*Handle, id: u64, prompt: ?[*]const i32, n: i32, max_tokens: i32, temperature: f32, top_p: f32, cb: ?Callback, ctx: ?*anyopaque) i32 {
++    return pico_tf_submit_with_stops_v1(handle, id, prompt, n, max_tokens, temperature, top_p, null, -1, cb, ctx);
++}
++
++/// Advertise only MLX affine families. Their exact geometries and packings are checked by the engine.
++export fn pico_tf_model_support_v1() [*:0]const u8 {
++    return comptime blk: {
++        @setEvalBranchQuota(100000);
++        var names: []const u8 = "";
++        for (native.families) |family| {
++            for (family.formats) |tag| {
++                if (!std.mem.startsWith(u8, tag, "mlx-q")) continue;
++                if (names.len > 0) names = names ++ ",";
++                names = names ++ "\"" ++ family.model_type ++ "\"";
++                break;
++            }
++        }
++        break :blk "{\"architectures\":[" ++ names ++ "],\"weightFormats\":[\"affine\"]}";
++    };
++}
++
++/// A count of -1 selects the checkpoint EOS list. Zero is an explicit empty list.
++/// Both buffers belong to the caller and must be copied before submit returns.
++export fn pico_tf_submit_with_stops_v1(handle: ?*Handle, id: u64, prompt: ?[*]const i32, n: i32, max_tokens: i32, temperature: f32, top_p: f32, stops: ?[*]const i32, stop_count: i32, cb: ?Callback, ctx: ?*anyopaque) i32 {
++    if (stop_count < -1 or (stop_count > 0 and stops == null)) return 1;
++    const stop_ids: []const i32 = if (stop_count > 0) stops.?[0..@intCast(stop_count)] else &.{};
++    for (stop_ids) |t| if (t < 0) return 1;
+     const h = handle orelse return 1;
+@@ -448,2 +475,7 @@
+     };
++    const eos = gpa.dupe(u32, if (stop_count < 0) h.eos else @ptrCast(stop_ids)) catch {
++        gpa.free(tokens);
++        gpa.destroy(job);
++        return 1;
++    };
+     job.* = .{
+@@ -456,3 +488,3 @@
+             .sampling = if (temperature > 0) .{ .seed = api.seedFor(tokens, 0), .temperature = temperature, .top_k = 0, .top_p = if (top_p > 0 and top_p <= 1) top_p else 1.0 } else null,
+-            .eos = h.eos,
++            .eos = eos,
+         },
+@@ -470,2 +502,3 @@
+     if (!taken) {
++        gpa.free(eos);
+         gpa.free(tokens);
+--- a/zig/build/metal_targets.zig
++++ b/zig/build/metal_targets.zig
+@@ -95,3 +95,9 @@
+     const mods = metalEngineModules(b, target, optimize, draft_ids);
+     const metal = mods.metal;
++    // Like distMetalServer, explicit deployment targets need SDK search paths.
++    if (b.option([]const u8, "pico-macos-sdk", "macOS SDK for the companion build")) |sdk| {
++        metal.addSystemFrameworkPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "System/Library/Frameworks" })));
++        metal.addLibraryPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "usr/lib" })));
++        metal.addSystemIncludePath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "usr/include" })));
++    }
+     const kernels_mod = embedded(b, if (shaders) lib else no_shaders, "tensorfold.metallib");

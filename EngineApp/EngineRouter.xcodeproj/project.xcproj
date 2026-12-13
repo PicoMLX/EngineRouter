@@ -36,10 +36,24 @@
         { "path": "com.starlingprotocol.enginerouter.agent.plist" },
       ],
     }, {
+      "kind": "folder",
+      "path": "../Tests/EngineRouterTests",
+      "target-membership": [ "EngineRouterAppTests" ],
+      "membership-exceptions": [
+        {
+          "target": "EngineRouterAppTests",
+          "exclusions": [
+            "MLXCoexistenceTests.swift",
+            "MLXEngineTests.swift",
+          ],
+        },
+      ],
+    }, {
       "kind": "group",
       "name": "Products",
       "children": [
         { "path": "<PRODUCTS>/EngineRouter.app", "id": "4E6A2B1C0000000000000001", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/EngineRouterAppTests.xctest", "id": "4E6A2B1C0000000000000002", "type": "wrapper.cfbundle", "index": false },
       ],
     },
   ],
@@ -153,6 +167,51 @@
         "PRODUCT_MODULE_NAME": "EngineRouterApp",
         "PRODUCT_NAME": "EngineRouter",
         "REGISTER_APP_GROUPS": "YES",
+        "SWIFT_VERSION": "6.0",
+      },
+    }, {
+      "name": "EngineRouterAppTests",
+      "id": "4E6A2B1C0000000000000011",
+      "product": "Products/EngineRouterAppTests.xctest",
+      "product-type": "bundle.unit-test",
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "package-product-members": [
+        {
+          "package": "..",
+          "product-name": "EngineRouter",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "..",
+          "product-name": "EngineRouterLocalCode",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "..",
+          "product-name": "EngineRouterMLXServe",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "..",
+          "product-name": "EngineRouterTensorFold",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "..",
+          "product-name": "EngineRouterVMLX",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "..",
+          "product-name": "EngineRouterRemote",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "CODE_SIGN_STYLE": "Automatic",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.starlingprotocol.enginerouter.tests",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
         "SWIFT_VERSION": "6.0",
       },
     },

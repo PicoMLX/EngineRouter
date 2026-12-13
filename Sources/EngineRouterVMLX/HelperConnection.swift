@@ -1,5 +1,6 @@
 #if os(macOS)
 import Darwin
+import EngineRouter
 import Foundation
 import Synchronization
 
@@ -8,9 +9,12 @@ struct HelperReply: Decodable, Sendable {
     struct Result: Decodable, Sendable {
         var `protocol`: Int?
         var engine: String?
+        var modelSupport: EngineModelSupport?
+        var buildInfo: EngineBuildInfo?
         var canServe: Bool?
         var loadBytes: Int?
         var model: Int?
+        var stopTokens: Set<Int>?
         var tokens: [Int]?
         var text: String?
         var active: Int?
@@ -56,6 +60,7 @@ final class HelperConnection: Sendable {
         var waiters: [UInt64: Waiter] = [:]
         /// Set once the helper's side of the stream has ended.
         var isClosed = false
+        var onUnexpectedExit: (@Sendable () -> Void)?
     }
 
     private let toHelper: FileHandle
@@ -74,7 +79,7 @@ final class HelperConnection: Sendable {
         self.toHelper = toHelper
         let reader = Thread { [self] in
             while let frame = Self.readFrame(from: fromHelper) {
-                guard let reply = try? JSONDecoder().decode(HelperReply.self, from: frame) else { continue }
+                guard let reply = try? JSONDecoder().decode(HelperReply.self, from: frame) else { break }
                 deliver(reply)
             }
             end()
@@ -83,13 +88,22 @@ final class HelperConnection: Sendable {
         reader.start()
     }
 
+    /// Install only after the greeting succeeds. An exit just before
+    /// installation must fail startup rather than leave a dead engine.
+    func observeExit(_ callback: @escaping @Sendable () -> Void) throws {
+        try state.withLock { state in
+            guard !state.isClosed else { throw VMLXError.helperExited }
+            state.onUnexpectedExit = callback
+        }
+    }
+
     /// Sends a request that has one answer and returns its result.
     func call(_ op: String, _ parameters: [String: Any] = [:]) async throws -> HelperReply.Result {
         let frame = try Self.frame(parameters)
         let reply = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<HelperReply, any Error>) in
             let id = register(.reply(continuation))
             guard let id else { return continuation.resume(throwing: VMLXError.helperExited) }
-            if !send(frame(id, op)) { fail(id) }
+            if !send(frame(id, op)) { end() }
         }
         if let message = reply.error { throw VMLXError.helper(message) }
         return reply.result ?? HelperReply.Result()
@@ -103,18 +117,19 @@ final class HelperConnection: Sendable {
         let frame = try Self.frame(parameters)
         let (replies, continuation) = AsyncThrowingStream<HelperReply, any Error>.makeStream()
         guard let id = register(.stream(continuation)) else { throw VMLXError.helperExited }
-        if !send(frame(id, op)) { fail(id) }
+        if !send(frame(id, op)) { end() }
         return (id, replies)
     }
 
     /// Sends a request the helper does not answer.
     func notify(_ op: String, _ parameters: [String: Any]) {
         guard let frame = try? Self.frame(parameters) else { return }
-        _ = send(frame(0, op))
+        if !send(frame(0, op)) { end() }
     }
 
     /// Ends the stream to the helper, which makes it close its models and exit.
     func close() {
+        state.withLock { $0.onUnexpectedExit = nil }
         try? toHelper.close()
     }
 
@@ -149,17 +164,20 @@ final class HelperConnection: Sendable {
         }
     }
 
-    private func fail(_ id: UInt64) {
-        finish(state.withLock { $0.waiters.removeValue(forKey: id) }.map { [$0] } ?? [])
-    }
-
     /// The helper is gone: every request in flight fails, and so does every later one.
     private func end() {
-        finish(state.withLock { state in
+        let (waiters, callback) = state.withLock { state in
             state.isClosed = true
-            defer { state.waiters = [:] }
-            return Array(state.waiters.values)
-        })
+            defer {
+                state.waiters = [:]
+                state.onUnexpectedExit = nil
+            }
+            return (Array(state.waiters.values), state.onUnexpectedExit)
+        }
+        // A supervised worker exits before any in-flight call can report a
+        // model failure instead of the process loss that warrants a restart.
+        callback?()
+        finish(waiters)
     }
 
     private func finish(_ waiters: [Waiter]) {
