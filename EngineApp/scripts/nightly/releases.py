@@ -96,11 +96,15 @@ def helper(root, name):
 
 
 def baseline(root):
-    node, = [n for n in ast.parse((root / CHECKER).read_text()).body
-             if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "RELEASE_SOURCES"]
+    body = ast.parse((root / CHECKER).read_text()).body
+
+    def literal(key):
+        node, = [n for n in body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == key]
+        return ast.literal_eval(node.value)
+
     pins = {}
-    for name, (revision, tag) in ast.literal_eval(node.value).items():
-        value = "1.0.22" if name == "vmlx" else tag.removeprefix("v")
+    for name, (revision, tag) in literal("RELEASE_SOURCES").items():
+        value = literal("OSAURUS_VERSION") if name == "vmlx" else tag.removeprefix("v")
         version(value)
         pin = {"tag": ENGINES[name][2] + value, "version": value, "revision": sha(revision)}
         script = helper(root, name).read_text()
@@ -134,7 +138,11 @@ def materialize(root, pins):
         if name in ("mlx-serve", "tensorfold"):
             replacements.append((old["tag"], pin["tag"]))
         elif name == "magnitude":
-            text = replace_once(text, old["version"], pin["version"])
+            text = replace_once(text, f'"{old["revision"]}", "{old["version"]}"',
+                                f'"{old["revision"]}", "{pin["version"]}"')
+        elif name == "vmlx":
+            text = replace_once(text, f'OSAURUS_VERSION = "{old["version"]}"',
+                                f'OSAURUS_VERSION = "{pin["version"]}"')
         for before, after in replacements:
             text = replace_once(text, before, after)
             script = replace_once(script, before, after)

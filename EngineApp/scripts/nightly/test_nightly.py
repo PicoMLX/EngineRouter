@@ -59,6 +59,13 @@ class Nightlies(unittest.TestCase):
             job.changed(old, dict(old, revision="a" * 40))
         self.assertFalse(job.changed(old, dict(old, tag="1.0.23", version="1.0.23")))
 
+    def test_vmlx_baseline_retains_osaurus_version_and_rejects_older_release(self):
+        self.candidate("vmlx")
+        r.materialize(self.root, self.offers)
+        pin = r.baseline(self.root)["vmlx"]
+        self.assertEqual(pin, self.offers["vmlx"])
+        self.assertFalse(job.changed(pin, dict(self.original["vmlx"], tag="26.12.8", version="26.12.8")))
+
     def test_refuse_wrong_vmlx_repo(self):
         with patch.object(r, "get", side_effect=[
             [{"tag_name": "1.0.23", "draft": False, "prerelease": False}],
@@ -91,13 +98,15 @@ class Nightlies(unittest.TestCase):
         self.offers[name] = dict(self.original[name], version="26.12.9", revision="a" * 40,
                                  tag=r.ENGINES[name][2] + "26.12.9")
 
-    def pipeline(self, fail=None, retry=False):
+    def pipeline(self, fail=None, retry=False, fail_bundle=False):
         def snapshot(commit, source, pins):
             shutil.copytree(self.root, source)
             r.materialize(source, pins)
 
         def run(source, engine, state, inputs, out, build, version, log):
             self.calls.append(engine)
+            if fail_bundle and engine == "bundle":
+                raise subprocess.CalledProcessError(1, ["bundle"])
             if engine == fail and (not retry or self.calls.count(engine) == 1):
                 log.write_text("Running native\nerror: patch failed")
                 raise subprocess.CalledProcessError(1, ["fake"])
@@ -113,6 +122,7 @@ class Nightlies(unittest.TestCase):
                 patch.object(job, "validate", side_effect=run), patch.object(job.time, "sleep"), \
                 patch.object(job.publish, "validate_app"), patch.object(job.publish, "app_hash", return_value="x"), \
                 patch.object(job, "repair") as repairs:
+            self.repairs = repairs
             job.pipeline(self.state, COMMIT, self.status)
             return repairs.call_count
 
@@ -132,6 +142,18 @@ class Nightlies(unittest.TestCase):
         self.calls.clear()
         self.assertEqual(self.pipeline(), 0)
         self.assertFalse(self.calls)
+
+    def test_bundle_failure_does_not_strand_quarantined_engine(self):
+        self.candidate("mlx-serve")
+        self.candidate("tensorfold")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.pipeline("mlx-serve", fail_bundle=True)
+        self.repairs.assert_called_once()
+        self.assertEqual(self.repairs.call_args.args[2], "mlx-serve")
+        self.assertFalse((self.state / "good").exists())
+        self.calls.clear()
+        self.assertEqual(self.pipeline(), 0)
+        self.assertEqual(self.calls, ["tensorfold", "bundle"])
 
     def test_scheduler_update_does_not_reissue_the_same_release(self):
         self.candidate("tensorfold")

@@ -247,31 +247,34 @@ def pipeline(state, commit, status, check=False, bootstrap=False):
             except OPERATIONAL + (RuntimeError,) as exc:
                 status["errors"].append(f"{name} deferred. {exc}")
 
-        if selected or bootstrap or revalidate:
-            accepted = {**pins, **{n: pending[n] for n in selected}}
-            for name in pins.keys() - set(selected):
-                subprocess.run(["cp", "-cR", good / name, inputs / name], check=True)
-            source = run / "source"
-            snapshot(commit, source, accepted)
-            out = run / "out"
-            try:
-                validate(source, "bundle", state, inputs, out, build, version, run / "bundle.log")
-                record = {"version": version, "build": build, "pins": accepted, "commit": commit}
-                promote(state, run, record)
-                good, last = inputs, record
-                status.update(pins=accepted, build=build, result="verified", upgraded=selected)
-            finally:
-                # Keep receipts, archives and logs. Cloned fixtures and build
-                # intermediates can occupy tens of gigabytes per run.
-                for name in ("fixture", "Contracts", "Derived", "Packages", "PackageSources"):
-                    directory = out / name
-                    if directory.is_dir() and not directory.is_symlink():
-                        shutil.rmtree(directory)
-        for name, pin, log in failed:
-            try:
-                repair(state, run, name, pin, original, log, commit)
-            except OPERATIONAL as exc:
-                status["errors"].append(f"{name} repair needs review. {exc}")
+        try:
+            if selected or bootstrap or revalidate:
+                accepted = {**pins, **{n: pending[n] for n in selected}}
+                for name in pins.keys() - set(selected):
+                    subprocess.run(["cp", "-cR", good / name, inputs / name], check=True)
+                source = run / "source"
+                snapshot(commit, source, accepted)
+                out = run / "out"
+                try:
+                    validate(source, "bundle", state, inputs, out, build, version, run / "bundle.log")
+                    record = {"version": version, "build": build, "pins": accepted, "commit": commit}
+                    promote(state, run, record)
+                    good, last = inputs, record
+                    status.update(pins=accepted, build=build, result="verified", upgraded=selected)
+                finally:
+                    # Keep receipts, archives and logs. Cloned fixtures and build
+                    # intermediates can occupy tens of gigabytes per run.
+                    for name in ("fixture", "Contracts", "Derived", "Packages", "PackageSources"):
+                        directory = out / name
+                        if directory.is_dir() and not directory.is_symlink():
+                            shutil.rmtree(directory)
+        finally:
+            # A failed bundle must not strand a quarantine that future polls skip.
+            for name, pin, log in failed:
+                try:
+                    repair(state, run, name, pin, original, log, commit)
+                except OPERATIONAL as exc:
+                    status["errors"].append(f"{name} repair needs review. {exc}")
     status["publication"] = publish_pending(state, good, last)
 
 

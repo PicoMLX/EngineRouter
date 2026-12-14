@@ -164,6 +164,13 @@ def pins(engine, clean, candidate):
     previous, = record.findall(old)
     current, = record.findall(changed[CHECKER])
     revision, tag = current
+    if engine == "vmlx":
+        release = re.compile(r'^OSAURUS_VERSION = "([0-9]{1,6}(?:\.[0-9]{1,6}){2})"$', re.M)
+        before, = release.findall(old)
+        after, = release.findall(changed[CHECKER])
+        if tuple(map(int, after.split("."))) <= tuple(map(int, before.split("."))):
+            raise ValueError("Expected a newer Osaurus release")
+        old = release.sub(f'OSAURUS_VERSION = "{after}"', old)
     if (previous[0] == revision or
             record.sub("", old) != record.sub("", changed[CHECKER])):
         raise ValueError("Invalid source matrix change")

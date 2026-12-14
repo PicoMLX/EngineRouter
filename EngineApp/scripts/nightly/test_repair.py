@@ -15,6 +15,18 @@ import releases
 
 
 class RepairTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Use one snapshot for both sides of every test, including uncommitted
+        # changes to the checker or helper pin layout.
+        root = Path(__file__).resolve().parents[3]
+        cls.commit = "c" * 40
+        cls.archive = subprocess.check_output([
+            "tar", "-cf", "-", "-C", str(root), repair.CHECKER,
+            *[f"Helpers/{helper}/build.sh" for helper in repair.HELPERS.values()],
+            *repair.ADAPTERS["vmlx"],
+        ])
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -61,13 +73,10 @@ class RepairTests(unittest.TestCase):
         self.assertIn("+fixed", fixed[name])
 
     def candidate(self, engine):
-        # Use the real committed pin layout, even in a dirty worktree.
-        self.commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
         self.source = self.state / engine
         self.script = f"Helpers/{repair.HELPERS[engine]}/build.sh"
         self.source.mkdir()
-        archive = subprocess.check_output(["git", "archive", "--format=tar", self.commit])
-        subprocess.run(["tar", "-xf", "-", "-C", str(self.source)], input=archive, check=True)
+        subprocess.run(["tar", "-xf", "-", "-C", str(self.source)], input=self.archive, check=True)
         pins = releases.baseline(self.source)
         pins[engine].update(revision="a"*40, version="99.12.31",
                             tag=releases.ENGINES[engine][2] + "99.12.31")
@@ -78,8 +87,7 @@ class RepairTests(unittest.TestCase):
     def test_accept_only_candidate_pin_lines(self):
         clean = self.state / "clean"
         clean.mkdir()
-        archive = subprocess.check_output(["git", "archive", "--format=tar", "HEAD"])
-        subprocess.run(["tar", "-xf", "-", "-C", str(clean)], input=archive, check=True)
+        subprocess.run(["tar", "-xf", "-", "-C", str(clean)], input=self.archive, check=True)
         for engine in repair.HELPERS:
             with self.subTest(engine=engine):
                 self.candidate(engine)
@@ -91,6 +99,25 @@ class RepairTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         repair.pins(engine, clean, self.source)
                     target.write_text(original)
+
+    def test_only_vmlx_can_advance_the_numeric_osaurus_pin(self):
+        clean = self.state / "clean"
+        clean.mkdir()
+        subprocess.run(["tar", "-xf", "-", "-C", str(clean)], input=self.archive, check=True)
+        self.candidate("vmlx")
+        checker = self.source / repair.CHECKER
+        approved = checker.read_text()
+        for value in ("0.0.1", "99.12.31-rc", '99.12.31" + "x'):
+            checker.write_text(approved.replace('OSAURUS_VERSION = "99.12.31"', f'OSAURUS_VERSION = "{value}"'))
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                repair.pins("vmlx", clean, self.source)
+        self.candidate("magnitude")
+        checker = self.source / repair.CHECKER
+        version = releases.baseline(clean)["vmlx"]["version"]
+        checker.write_text(checker.read_text().replace(f'OSAURUS_VERSION = "{version}"',
+                                                       'OSAURUS_VERSION = "99.12.31"'))
+        with self.assertRaises(ValueError):
+            repair.pins("magnitude", clean, self.source)
 
     def test_proposal_only_by_default(self):
         self.attempt(execute=False)
@@ -120,18 +147,20 @@ class RepairTests(unittest.TestCase):
             return [{"path": name, "before": before, "after": "// mock adapter fix\n" + before}]
 
         with mock.patch.dict(sys.modules, {"nightly": SimpleNamespace(validate=validate)}), \
+                mock.patch.object(subprocess, "check_output", return_value=self.archive) as archive, \
                 mock.patch.object(repair, "propose", side_effect=proposal), \
                 mock.patch.object(repair, "open_pr") as publish:
             try:
                 repair.repair(self.state, self.source, "vmlx", self.log, self.commit)
             finally:
+                archive.assert_called_once_with(["git", "archive", "--format=tar", self.commit])
                 publish.assert_not_called()
 
     def test_validated_patch_contains_pin_and_adapter(self):
         self.attempt()
         job, = (self.state / "repairs").iterdir()
         diff = (job / "validated.patch").read_text()
-        for text in (self.script, repair.CHECKER, "mock adapter fix"):
+        for text in (self.script, repair.CHECKER, 'OSAURUS_VERSION = "99.12.31"', "mock adapter fix"):
             self.assertIn(text, diff)
         self.assertFalse((job / "pr.txt").exists())
 

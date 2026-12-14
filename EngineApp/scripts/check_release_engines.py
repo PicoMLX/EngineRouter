@@ -22,6 +22,8 @@ RELEASE_SOURCES = {
     "magnitude": ("6b15ae63a1920891f444a830a8880ad31d86edf1", "0.3.30"),
     "vmlx": ("a996ba914e961ba552843905776cf118cfffbe6f", None),
 }
+# The vMLX worker has no release tag. Its SHA comes from this Osaurus release.
+OSAURUS_VERSION = "1.0.22"
 DEPENDENCIES = (
     "Frameworks/mlx.metallib",
     "Helpers/libswiftCompatibilitySpan.dylib",
