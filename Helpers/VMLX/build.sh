@@ -6,10 +6,24 @@ here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1"
 output=$(cd "$1" && pwd)
 build=$(mktemp -d "$output/Build.XXXXXX")
-revision=50a270ecd93b3f0e7985076f0636f78e02549ba6
+revision=a996ba914e961ba552843905776cf118cfffbe6f
+export PICO_VMLX_COMPANION_REVISION="$revision"
 mkdir "$build/helper"
 cp -R "$here/Package.swift" "$here/Package.resolved" "$here/Sources" "$build/helper/"
 cd "$build/helper"
+# Keep all transitive pins from the standalone helper. Only the companion
+# uses the newer upstream checkout with the Pico patch applied below.
+python3 - "$revision" <<'PYTHON'
+import json, sys
+from pathlib import Path
+
+path = Path("Package.resolved")
+lock = json.loads(path.read_text())
+pin, = (p for p in lock["pins"] if p["identity"] == "vmlx-swift")
+pin["location"] = "https://github.com/osaurus-ai/vmlx-swift"
+pin["state"] = {"revision": sys.argv[1]}
+path.write_text(json.dumps(lock, indent=2) + "\n")
+PYTHON
 options=(-scheme enginerouter-vmlx-helper -destination 'platform=macOS,arch=arm64'
     -clonedSourcePackagesDirPath "$build/SourcePackages" -derivedDataPath "$build/Derived"
     -onlyUsePackageVersionsFromResolvedFile -skipPackageUpdates -skipMacroValidation -skipPackagePluginValidation)
@@ -18,8 +32,8 @@ dependency="$build/SourcePackages/checkouts/vmlx-swift"
 (
     cd "$dependency"
     [[ $(git rev-parse HEAD) == "$revision" ]] || { echo "Unexpected vmlx-swift revision." >&2; exit 1; }
-    chmod u+w Libraries/MLXLMCommon/BatchEngine/BatchEngine.swift
-    git apply --unidiff-zero "$here/stop-tokens.patch"
+    chmod u+w Libraries/MLXLMCommon/{BatchEngine/BatchEngine,Evaluate,JangLoader}.swift
+    git apply "$here/pico-bridge.patch"
 )
 printf 'let picoVMLXRevision = "%s"\n' "$revision" > Sources/EngineRouterVMLXService/Revision.swift
 xcodebuild build "${options[@]}" -configuration Release -jobs "${VMLX_BUILD_JOBS:-12}" \

@@ -19,22 +19,18 @@ class ReleaseEngineTests(unittest.TestCase):
                 "name": name,
                 "isExclusive": True,
                 "acceptsMemoryLimit": name == "mlx-serve",
-                "buildInfo": {"revision": revision, "dirty": True},
+                "buildInfo": {"revision": revision, "tag": tag, "dirty": True},
                 "modelSupport": {"architectures": ["llama"], "weightFormats": ["affine"]},
                 "samplingSettings": [],
             }
-            for name, revision in [
-                ("mlx-serve", release.MLX_SERVE_REVISION),
-                ("tensorfold", "a" * 40),
-                ("magnitude", "b" * 40),
-                ("vmlx", "c" * 40),
-            ]
+            for name, (revision, tag) in release.RELEASE_SOURCES.items()
         ]
         self.write("Resources/engines.json", json.dumps(self.record))
-        self.write("Frameworks/libPicoMlxServe.dylib", self.mlx_info(release.MLX_SERVE_REVISION))
-        self.write("Frameworks/libPicoTensorFold.dylib", "a" * 40)
-        self.write("Helpers/enginerouter-magnitude", "b" * 40).chmod(0o755)
-        self.write("Helpers/enginerouter-vmlx-helper", "c" * 40).chmod(0o755)
+        for name, path in release.ENGINES.items():
+            revision, _ = release.RELEASE_SOURCES[name]
+            binary = self.write(path, self.mlx_info(revision) if name == "mlx-serve" else revision)
+            if path.startswith("Helpers/"):
+                binary.chmod(0o755)
         for dependency in release.DEPENDENCIES:
             self.write(dependency)
         for notice in release.NOTICES.read_text().splitlines():
@@ -42,7 +38,8 @@ class ReleaseEngineTests(unittest.TestCase):
 
     @staticmethod
     def mlx_info(revision):
-        return json.dumps({"revision": revision, "tag": None, "dirty": True}, separators=(",", ":"))
+        tag = release.RELEASE_SOURCES["mlx-serve"][1]
+        return json.dumps({"revision": revision, "tag": tag, "dirty": True}, separators=(",", ":"))
 
     def write(self, relative, text="fixture"):
         file = self.contents / relative
@@ -77,9 +74,16 @@ class ReleaseEngineTests(unittest.TestCase):
         self.record[0]["buildInfo"]["revision"] = old
         with self.assertRaisesRegex(ValueError, "mlx-serve .* in engines.json"):
             release.check_record(self.record)
-        self.write("Frameworks/libPicoMlxServe.dylib", self.mlx_info(old) + release.MLX_SERVE_REVISION)
+        self.write("Frameworks/libPicoMlxServe.dylib", self.mlx_info(old) + release.RELEASE_SOURCES["mlx-serve"][0])
         with self.assertRaisesRegex(ValueError, "libPicoMlxServe"):
             release.check_bundle(self.app)
+
+    def test_rejects_stale_engine_sources_and_incorrect_versions(self):
+        for index, item in enumerate(self.record):
+            for key, value in (("revision", "f" * 40), ("tag", "v0.0.1")):
+                stale = dict(item, buildInfo={**item["buildInfo"], key: value})
+                with self.subTest(engine=item["name"], key=key), self.assertRaisesRegex(ValueError, item["name"]):
+                    release.check_record(self.record[:index] + [stale] + self.record[index + 1:])
 
     def test_rejects_worker_from_another_revision(self):
         self.write("Helpers/enginerouter-vmlx-helper", "a" * 40)

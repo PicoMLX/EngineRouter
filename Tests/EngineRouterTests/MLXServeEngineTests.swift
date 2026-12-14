@@ -342,7 +342,9 @@ struct MLXServeLiveTests {
         // A special token written in the text becomes one ID.
         let marker = try await loaded.tokenize("<|im_start|>")
         #expect(marker.count == 1)
-        let prompt = try await loaded.tokenize(Self.prompt)
+        // MiMo 4-bit can pick either a newline or " The" after " Paris." as
+        // batch width changes. Use a predictable sequence for exact token parity.
+        let prompt = try await loaded.tokenize("Counting up from one: 1, 2, 3, 4, 5,")
         // A NUL character is text like any other.
         let withNUL = "a\u{0}b"
         #expect(try await loaded.detokenize(try await loaded.tokenize(withNUL)) == withNUL)
@@ -357,6 +359,8 @@ struct MLXServeLiveTests {
         #expect(one.tokens == two.tokens)
         #expect(one.completion?.reason == .length)
         #expect(one.completion?.generatedTokenCount == 8)
+        #expect(two.completion?.reason == .length)
+        #expect(two.completion?.generatedTokenCount == 8)
 
         // A chat turn runs to the model's end token, which the completion names.
         // The ChatML markers are the ones Qwen models use.

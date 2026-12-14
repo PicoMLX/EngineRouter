@@ -555,7 +555,9 @@ struct VMLXLiveTests {
         #expect(await router.status().first?.engine == "vmlx")
         #expect(await loaded.memory().active > 0)
 
-        let prompt = try await loaded.tokenize(Self.prompt)
+        // MiMo 4-bit can pick either a newline or " The" after " Paris." as
+        // batch width changes. Use a predictable sequence for exact token parity.
+        let prompt = try await loaded.tokenize("Counting up from one: 1, 2, 3, 4, 5,")
         let request = EngineRequest(promptTokens: prompt, maxTokens: 8, temperature: 0)
         let alone = try await run(loaded, request)
         print("vmlx continued: \(try await loaded.detokenize(alone.tokens))")
@@ -569,6 +571,8 @@ struct VMLXLiveTests {
         let (one, two) = try await (first, second)
         #expect(one.tokens == alone.tokens)
         #expect(two.tokens == alone.tokens)
+        #expect(one.completion?.reason == .length)
+        #expect(two.completion?.reason == .length)
         let repeated = try #require(one.completion)
         #expect(repeated.cachedPromptTokenCount > 0)
         #expect(repeated.promptTokenCount + repeated.cachedPromptTokenCount == prompt.count)

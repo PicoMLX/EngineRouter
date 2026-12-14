@@ -7,7 +7,11 @@ import MLXLMCommon
 import VMLXTokenizers
 
 let protocolVersion = 1
+#if PICO_VMLX_COMPANION
+let engineDescription = "vmlx-swift, Osaurus with Pico adapters"
+#else
 let engineDescription = "vmlx-swift, PicoMLX fork, engine-router"
+#endif
 
 /// Sequences decoded together per model by the batch engine.
 let maxBatchSize = 8

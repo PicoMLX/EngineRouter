@@ -1,4 +1,5 @@
 #if os(macOS)
+import Darwin
 import Dispatch
 import EngineRouter
 import Foundation
@@ -25,6 +26,7 @@ struct TensorFoldEngineTests {
 @Suite(.serialized)
 struct TensorFoldModelTests {
     private enum FakeLibrary {
+        static let openStackSize = Mutex(0)
         static let submits = Mutex(0)
         static let stops = Mutex<[[Int32]?]>([])
         static let support = EngineModelSupport(architectures: ["qwen3_5"], weightFormats: ["affine"])
@@ -44,11 +46,12 @@ struct TensorFoldModelTests {
 
     private func library(
         canServe: @escaping TensorFoldLibrary.CanServe = { _ in 1 },
+        open: @escaping TensorFoldLibrary.Open = { _, _, _ in nil },
         close: @escaping TensorFoldLibrary.Close = { _ in },
         submitWithStops: TensorFoldLibrary.SubmitWithStops? = nil
     ) -> TensorFoldLibrary {
         TensorFoldLibrary(
-            canServe: canServe, loadBytes: { _ in 1 }, open: { _, _, _ in nil }, close: close,
+            canServe: canServe, loadBytes: { _ in 1 }, open: open, close: close,
             // One token per byte of the text it is handed.
             tokenize: { _, text, length, out, capacity in
                 if let text, let out {
@@ -100,6 +103,18 @@ struct TensorFoldModelTests {
         }
         #expect(FakeLibrary.stops.withLock { $0.count } == 3)
         await model.close()
+    }
+
+    @Test
+    func nativeOpenGetsALargeStackAndPreservesErrors() async {
+        let engine = TensorFoldEngine(library: library(open: { _, buffer, capacity in
+            FakeLibrary.openStackSize.withLock { $0 = pthread_get_stacksize_np(pthread_self()) }
+            if let buffer { strlcpy(buffer, "bad checkpoint", Int(capacity)) }
+            return nil
+        }))
+        let model = EngineModel(id: "qwen", directory: URL(fileURLWithPath: "/qwen"))
+        await #expect(throws: TensorFoldError.model("bad checkpoint")) { try await engine.open(model) }
+        #expect(FakeLibrary.openStackSize.withLock { $0 } >= 8 * 1024 * 1024)
     }
 
     @Test

@@ -5,6 +5,7 @@ Magnitude-LICENSE.txt
 TensorFold-Licenses/LICENSE
 TensorFold-Licenses/LICENSES/AOTriton-MIT.txt
 TensorFold-Licenses/LICENSES/Apache-2.0.txt
+TensorFold-Licenses/LICENSES/GigaChat4-MIT.txt
 TensorFold-Licenses/LICENSES/Kimi-K3.1-Pro.txt
 TensorFold-Licenses/LICENSES/Kimi-K3.txt
 TensorFold-Licenses/LICENSES/LFM-Open-1.0.txt
@@ -16,7 +17,6 @@ TensorFold-Licenses/LICENSES/Pillow-MIT-CMU.txt
 TensorFold-Licenses/LICENSES/PyTorch-BSD-3.txt
 TensorFold-Licenses/LICENSES/Tencent-Hy-1.0.txt
 TensorFold-Licenses/LICENSES/avx_mathfun-zlib.txt
-TensorFold-Licenses/LICENSES/mlx-omarchy-MIT.txt
 TensorFold-Licenses/NOTICE
 TensorFold-Licenses/THIRD_PARTY_NOTICES.md
 VMLX-Licenses/ACKNOWLEDGMENTS.md

@@ -9,6 +9,6 @@
 +            // the selected stop ID. Grammar-bound calls retain native stops.
 +            || ((constraint.is_some() || !options.stop_tokens.is_empty())
 +                && &options.stop_tokens != tokenizer.stop_tokens())
-             || &options.suppressed_tokens != tokenizer.suppressed_tokens()
-             || tokens.iter().any(|token| {
-                 token.0 as usize >= tokenizer.vocabulary()
+             || !tokenizer
+                 .suppressed_tokens()
+                 .is_subset(&options.suppressed_tokens)

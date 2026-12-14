@@ -1,22 +1,31 @@
 #!/bin/bash
-# Build a companion-only TensorFold dylib from the PicoMLX fork, without changing a checkout.
+# Build a companion-only TensorFold dylib from upstream with the PicoMLX C bridge.
 set -euo pipefail
 [[ $# == 1 && ! -e "$1" ]] || { echo "Usage: $0 <new output directory>" >&2; exit 1; }
 [[ $(zig version) == 0.17.0 ]] || { echo "TensorFold requires Zig 0.17.0." >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
-revision=8aef29b16b5f63054142d0e5ec322d61eb722f4b
-archive_sha256=a691e0290faa33695fcb5673c4c1146300bd9ebad30cb0f855d8f248012066b7
+tag=v1.4.2
+revision=4781e2836f6fe6b01ac423480585fc4cad151317
+archive_sha256=df009ae83e6dfba3ca92fc3441b112bc956edb6fcb1485a1937f6b356319a04a
+bridge=8aef29b16b5f63054142d0e5ec322d61eb722f4b
+bridge_sha256=a691e0290faa33695fcb5673c4c1146300bd9ebad30cb0f855d8f248012066b7
 mkdir -p "$1"
 cd "$1"
 output=$PWD
-gh api "repos/PicoMLX/TensorFold/tarball/$revision" > fork.tar.gz
-printf '%s  fork.tar.gz\n' "$archive_sha256" | shasum -a 256 -c -
+curl -q -fsSL --retry 2 "https://api.github.com/repos/ashhart/TensorFold/tarball/$revision" -o upstream.tar.gz
+curl -q -fsSL --retry 2 "https://api.github.com/repos/PicoMLX/TensorFold/tarball/$bridge" -o fork.tar.gz
+printf '%s  upstream.tar.gz\n' "$archive_sha256" | shasum -a 256 -c -
+printf '%s  fork.tar.gz\n' "$bridge_sha256" | shasum -a 256 -c -
 mkdir source tmp
-tar -xf fork.tar.gz -C source --strip-components=1
+tar -xf upstream.tar.gz -C source --strip-components=1
+# Keep all engine code from the release. Only the C entry points and build target come from PicoMLX.
+prefix="PicoMLX-TensorFold-${bridge:0:7}"
+tar -xf fork.tar.gz -C source --strip-components=1 \
+    "$prefix/zig/src/capi/pico.zig" "$prefix/zig/build/pico_lib.zig"
 cd source
+grep -Fq ".version = \"${tag#v}\"," build.zig.zon || { echo "Unexpected TensorFold version." >&2; exit 1; }
 patch -p1 -F 0 < "$here/router.patch"
-# Only the archive and our local patch went into this build.
-printf '{"revision":"%s","dirty":true}\n' "$revision" > zig/src/capi/pico-origin.json
+printf '{"revision":"%s","tag":"%s","dirty":true}\n' "$revision" "$tag" > zig/src/capi/pico-origin.json
 export ZIG_GLOBAL_CACHE_DIR="$output/cache" TMPDIR="$output/tmp"
 # Pin both targets so newer builders don't require their own macOS to load the library.
 export MACOSX_DEPLOYMENT_TARGET=26.0

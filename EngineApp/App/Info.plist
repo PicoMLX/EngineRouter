@@ -25,7 +25,7 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>SUFeedURL</key>
-	<string>https://raw.githubusercontent.com/PicoMLX/EngineRouter/main/EngineApp/updates/appcast.xml</string>
+	<string>$(ENGINE_ROUTER_FEED_URL)</string>
 	<key>SUPublicEDKey</key>
 	<string>hCF5IVSLRp+yqpngBxCr/U7q1Oj8vUc6+Na3B3QRBNg=</string>
 	<key>SUEnableAutomaticChecks</key>

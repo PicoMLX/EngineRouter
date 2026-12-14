@@ -38,7 +38,7 @@ def read(stream, count):
 def greet(process):
     send(process, {"id": 1, "op": "hello"})
     size = int.from_bytes(read(process.stdout, 4), "big")
-    return json.loads(read(process.stdout, size))["result"]["protocol"]
+    return json.loads(read(process.stdout, size))["result"]
 
 
 @unittest.skipUnless(HELPER, "requires the companion helper")
@@ -46,7 +46,11 @@ class LifecycleTests(unittest.TestCase):
     def test_eof_while_parent_alive_closes_cleanly(self):
         with subprocess.Popen([HELPER], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:
             try:
-                self.assertEqual(greet(helper), 1)
+                hello = greet(helper)
+                self.assertEqual(hello["protocol"], 1)
+                self.assertRegex(hello["buildInfo"]["revision"], r"^[a-f0-9]{40}$")
+                self.assertIs(hello["buildInfo"]["dirty"], True)
+                self.assertTrue(hello["modelSupport"]["architectures"])
                 helper.stdin.close()
                 self.assertEqual(helper.wait(timeout=TIMEOUT), 0)
             finally:
@@ -72,7 +76,7 @@ class LifecycleTests(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE
         ) as parent:
             try:
-                self.assertEqual(greet(parent), 1)
+                self.assertEqual(greet(parent)["protocol"], 1)
                 # An unknown model type is echoed in the error. Make the
                 # reply larger than a pipe, blocking the model load task in
                 # FrameWriter while shutdown waits on that same task.

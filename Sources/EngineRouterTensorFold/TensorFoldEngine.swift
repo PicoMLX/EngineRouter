@@ -52,7 +52,7 @@ public struct TensorFoldEngine: InferenceEngine {
 
     public func open(_ model: EngineModel) async throws -> any LoadedModel {
         let directory = model.directory.path
-        let handle = try await library.onQueue { [library] in
+        let handle = try await library.onLoader { [library] in
             var message = [CChar](repeating: 0, count: 512)
             guard let pointer = directory.withCString({ library.open($0, &message, Int32(message.count)) }) else {
                 throw TensorFoldError.model(string(fromUTF8: message))
