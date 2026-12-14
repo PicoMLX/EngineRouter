@@ -12,8 +12,8 @@ bridge_sha256=a691e0290faa33695fcb5673c4c1146300bd9ebad30cb0f855d8f248012066b7
 mkdir -p "$1"
 cd "$1"
 output=$PWD
-gh api "repos/ashhart/TensorFold/tarball/$revision" > upstream.tar.gz
-gh api "repos/PicoMLX/TensorFold/tarball/$bridge" > fork.tar.gz
+curl -q -fsSL --retry 2 "https://api.github.com/repos/ashhart/TensorFold/tarball/$revision" -o upstream.tar.gz
+curl -q -fsSL --retry 2 "https://api.github.com/repos/PicoMLX/TensorFold/tarball/$bridge" -o fork.tar.gz
 printf '%s  upstream.tar.gz\n' "$archive_sha256" | shasum -a 256 -c -
 printf '%s  fork.tar.gz\n' "$bridge_sha256" | shasum -a 256 -c -
 mkdir source tmp

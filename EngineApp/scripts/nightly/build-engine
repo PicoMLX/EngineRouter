@@ -1,0 +1,27 @@
+#!/bin/bash
+# Constrain upstream build scripts and directly launched native test workers.
+set -euo pipefail
+src=$1 state=$2 out=$3
+shift 3
+[[ -d "$src" && -d "$state/tools" && -d "$out" && "$out" == "$state/"* ]] || exit 2
+mkdir -p "$out/home" "$out/tmp"
+export HOME="$out/home" CFFIXED_USER_HOME="$out/home" TMPDIR="$out/tmp/"
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+export GIT_ALLOW_PROTOCOL=https GIT_CEILING_DIRECTORIES="$state"
+cache="$(getconf DARWIN_USER_TEMP_DIR)"
+cache=$(cd "$cache" && pwd -P)
+exec /usr/bin/sandbox-exec -D "XCACHE=$cache/xcrun_db" -D "SOURCE=$src" -D "OUTPUT=$out" -D "STATE=$state" -p '
+(version 1)
+(allow default)
+(deny file-read-data (subpath "/Users"))
+(allow file-read-data (subpath (param "SOURCE")) (subpath (param "OUTPUT"))
+  (subpath (string-append (param "STATE") "/tools"))
+  (subpath (string-append (param "STATE") "/models")))
+(deny file-write*)
+(allow file-write* (subpath (param "OUTPUT")) (subpath "/dev")
+  (literal (param "XCACHE")) (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db-[A-Za-z0-9]+$"))
+(deny process-exec (literal "/usr/bin/security") (literal "/usr/bin/osascript") (literal "/bin/launchctl"))
+(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc")
+  (global-name "com.apple.security.agent") (global-name "com.apple.pasteboard.1"))
+(deny appleevent-send)
+' "$@"

@@ -6,6 +6,8 @@ of Pico Server. Public releases require Developer ID signing and notarization.
 
 The app's name and licence are placeholders until it is public.
 
+For the Mac Studio schedule, engine updates, live validation and opt-in distribution, see the [nightly build guide](scripts/nightly/README.md).
+
 ## Unit tests
 
 The shared `EngineRouterApp` scheme runs `EngineRouterAppTests` without

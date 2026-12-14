@@ -1,0 +1,150 @@
+"""Deterministic offline checks. Never launch Xcode, a publisher or a repair."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import install
+import nightly as job
+import releases as r
+
+
+COMMIT = "9" * 40
+
+
+class Nightlies(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.state = Path(work.name).resolve()
+        self.root = self.state / "runtime" / COMMIT
+        self.root.mkdir(parents=True)
+        self.original = r.baseline(install.ROOT)
+        for f in [r.CHECKER, job.PROJECT, *[f"Helpers/{entry[0]}/build.sh" for entry in r.ENGINES.values()]]:
+            (self.root / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(install.ROOT / f, self.root / f)
+        for engine in r.ENGINES:
+            directory = self.state / "baseline" / engine
+            directory.mkdir(parents=True)
+            (directory / "id").write_text(engine)
+        self.offers = self.original.copy()
+        self.calls = []
+        self.status = {"observed": {}, "held": [], "errors": [], "result": "unchanged"}
+
+    def test_schedule(self):
+        spec = install.agent(self.root, self.state, COMMIT)
+        self.assertEqual(spec["StartCalendarInterval"], {"Hour": 2, "Minute": 0})
+        self.assertEqual(spec["ProgramArguments"][-1], COMMIT)
+        self.assertNotIn("RunAtLoad", spec)
+
+    def test_filter_historic_and_unrelated_releases(self):
+        for name, expected, older in [
+            ("mlx-serve", "v26.12.4", "v2026.4.11"),
+            ("tensorfold", "v1.4.2", "app-v2.0.0"),
+            ("magnitude", "@magnitudedev/cli@0.3.30", "@magnitudedev/core@1.0.0"),
+            ("vmlx", "1.0.22", "nightly"),
+        ]:
+            entries = [dict(draft=False, prerelease=False, tag_name=x)
+                       for x in (older, expected + "-rc.1", expected)]
+            newer = r.ENGINES[name][2] + "29.1.1"
+            entries += [dict(draft=True, prerelease=False, tag_name=newer),
+                        dict(draft=False, prerelease=True, tag_name=newer)]
+            self.assertEqual(r.latest(name, entries), expected)
+
+    def test_moved_tag_and_vmlx_reuse(self):
+        old = self.original["vmlx"]
+        with self.assertRaises(ValueError):
+            job.changed(old, dict(old, revision="a" * 40))
+        self.assertFalse(job.changed(old, dict(old, tag="1.0.23", version="1.0.23")))
+
+    def test_refuse_wrong_vmlx_repo(self):
+        with patch.object(r, "get", side_effect=[
+            [{"tag_name": "1.0.23", "draft": False, "prerelease": False}],
+            {"pins": [{"identity": "vmlx-swift", "location": "https://example.com/fork"}]},
+        ]), patch.object(subprocess, "check_output", return_value=COMMIT):
+            with self.assertRaisesRegex(ValueError, "Unexpected vMLX"):
+                r.discover("vmlx")
+
+    def test_diagnostics(self):
+        log = self.state / "log"
+        for reason in ["network unavailable", "curl: (22) The requested URL returned error: 500",
+                       "No space left on device", "code signing failed", "connection reset"]:
+            log.write_text(f"Running native\nerror: {reason}")
+            self.assertIsNone(job.fingerprint(log))
+        log.write_text("Running adapter\nSegmentation fault")
+        self.assertTrue(job.fingerprint(log))
+        log.write_text("Running native\nerror: abc")
+        signature = job.fingerprint(log)
+        log.write_text("Running native\nerror: def")
+        self.assertNotEqual(signature, job.fingerprint(log))
+
+    def test_version_only_advances_after_acceptance(self):
+        p = self.root / job.PROJECT
+        self.assertEqual(job.allocate(self.state, p, None), (6, "0.1.0"))
+        record = {"build": 8, "version": "0.1.9"}
+        self.assertEqual(job.allocate(self.state, p, record), (9, "0.1.10"))
+        self.assertEqual(job.allocate(self.state, p, record), (10, "0.1.10"))
+
+    def candidate(self, name):
+        self.offers[name] = dict(self.original[name], version="26.12.9", revision="a" * 40,
+                                 tag=r.ENGINES[name][2] + "26.12.9")
+
+    def pipeline(self, fail=None, retry=False):
+        def snapshot(commit, source, pins):
+            shutil.copytree(self.root, source)
+            r.materialize(source, pins)
+
+        def run(source, engine, state, inputs, out, build, version, log):
+            self.calls.append(engine)
+            if engine == fail and (not retry or self.calls.count(engine) == 1):
+                log.write_text("Running native\nerror: patch failed")
+                raise subprocess.CalledProcessError(1, ["fake"])
+            if engine != "bundle":
+                (inputs / engine).mkdir()
+                (inputs / engine / "id").write_text("candidate")
+            else:
+                self.assertEqual({p.name for p in inputs.iterdir()}, set(r.ENGINES))
+                out.mkdir()
+
+        with patch.object(r, "discover", side_effect=self.offers.__getitem__), \
+                patch.object(r, "checksum"), patch.object(job, "snapshot", side_effect=snapshot), \
+                patch.object(job, "validate", side_effect=run), patch.object(job.time, "sleep"), \
+                patch.object(job.publish, "validate_app"), patch.object(job.publish, "app_hash", return_value="x"), \
+                patch.object(job, "repair") as repairs:
+            job.pipeline(self.state, COMMIT, self.status)
+            return repairs.call_count
+
+    def test_current_no_build(self):
+        self.assertEqual(self.pipeline(), 0)
+        self.assertFalse(self.calls)
+        self.assertFalse((self.state / "counter.json").exists())
+
+    def test_quarantine_fallback_and_no_duplicate_runs(self):
+        self.candidate("mlx-serve")
+        self.candidate("tensorfold")
+        self.assertEqual(self.pipeline("mlx-serve"), 1)
+        self.assertEqual(self.calls, ["mlx-serve", "mlx-serve", "tensorfold", "bundle"])
+        self.assertEqual((self.state / "good/mlx-serve/id").read_text(), "mlx-serve")
+        self.assertEqual((self.state / "good/tensorfold/id").read_text(), "candidate")
+        self.assertEqual(self.status["pins"]["mlx-serve"], self.original["mlx-serve"])
+        self.calls.clear()
+        self.assertEqual(self.pipeline(), 0)
+        self.assertFalse(self.calls)
+
+    def test_retry_success_and_failed_final_bundle_preserve_old(self):
+        self.candidate("tensorfold")
+        self.assertEqual(self.pipeline("tensorfold", retry=True), 0)
+        self.assertEqual(self.calls, ["tensorfold", "tensorfold", "bundle"])
+        good = self.state / "good"
+        previous = good.resolve()
+        self.candidate("magnitude")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.pipeline("bundle")
+        self.assertEqual(good.resolve(), previous)
+        self.assertEqual((good / "magnitude/id").read_text(), "magnitude")
+
+
+if __name__ == "__main__":
+    unittest.main()

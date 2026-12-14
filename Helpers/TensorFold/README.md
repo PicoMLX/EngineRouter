@@ -1,6 +1,6 @@
 # TensorFold for the EngineRouter app
 
-Use macOS 26 or later on Apple silicon with Xcode’s Metal compiler, [Zig 0.17.0](https://ziglang.org/download/) and the GitHub CLI. From the EngineRouter root, choose a fresh build directory.
+Use macOS 26 or later on Apple silicon with Xcode’s Metal compiler, [Zig 0.17.0](https://ziglang.org/download/) and curl. From the EngineRouter root, choose a fresh build directory.
 
 ```sh
 bash Helpers/TensorFold/build.sh /tmp/pico-tensorfold
