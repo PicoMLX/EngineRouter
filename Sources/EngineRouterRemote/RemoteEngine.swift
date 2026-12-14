@@ -145,8 +145,9 @@ public struct RemoteEngines: Sendable {
         await session.waitForUpdate()
     }
 
-    /// End this session after requests finish. The server closes its models
-    /// before ending the other side of the pipe, observed by disconnected().
+    /// Reject new requests immediately and let existing calls and streams
+    /// finish or be cancelled before closing the request pipe. Await
+    /// disconnected() for the server to close its models and end the session.
     public func disconnect() {
         session.disconnect()
     }
@@ -357,7 +358,7 @@ final class RemoteSession: Sendable {
     }
 
     func disconnect() {
-        connection.close()
+        connection.drain()
     }
 
     /// The stream keeps the session until it ends, so a stream outlives the
@@ -381,6 +382,8 @@ final class RemoteConnection: Sendable {
     private struct State {
         var nextID: UInt64 = 1
         var waiters: [UInt64: Waiter] = [:]
+        /// Stop admission atomically with checking for active requests.
+        var draining = false
         /// Set once the server's side of the pipe has ended.
         var isClosed = false
         /// Nil until an agent acknowledges update notifications in hello.
@@ -458,6 +461,20 @@ final class RemoteConnection: Sendable {
         return events
     }
 
+    /// A registered request owns its place even before its frame is sent.
+    /// Leave the writer open for it and for cancellation frames until idle.
+    func drain() {
+        let idle = state.withLock { state in
+            state.draining = true
+            return state.waiters.isEmpty
+        }
+        if idle { writer.close() }
+    }
+
+    private func finishDrainIfIdle() {
+        if state.withLock({ $0.draining && $0.waiters.isEmpty }) { writer.close() }
+    }
+
     /// Ends the pipe to the server, which closes this client's models.
     func close() {
         writer.close()
@@ -483,11 +500,12 @@ final class RemoteConnection: Sendable {
     private func cancel(_ id: UInt64) {
         guard state.withLock({ $0.waiters.removeValue(forKey: id) }) != nil else { return }
         writer.send(RemoteRequest(id: 0, call: .cancel(request: id)))
+        finishDrainIfIdle()
     }
 
     private func register(_ waiter: Waiter) -> UInt64? {
         state.withLock { state in
-            guard !state.isClosed else { return nil }
+            guard !state.isClosed, !state.draining else { return nil }
             let id = state.nextID
             state.nextID += 1
             state.waiters[id] = waiter
@@ -520,10 +538,12 @@ final class RemoteConnection: Sendable {
         case .stream(let deliver): deliver(.success(reply))
         case nil: break
         }
+        if reply.endsRequest { finishDrainIfIdle() }
     }
 
     private func fail(_ id: UInt64, with error: any Error) {
         finish(state.withLock { $0.waiters.removeValue(forKey: id) }.map { [$0] } ?? [], with: error)
+        finishDrainIfIdle()
     }
 
     var isOpen: Bool { !state.withLock { $0.isClosed } }

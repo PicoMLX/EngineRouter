@@ -243,6 +243,48 @@ struct RemoteEngineTests {
         await loaded.close()
     }
 
+    @Test("Disconnect refuses new calls while a generation finishes normally")
+    func disconnectDrainsGeneration() async throws {
+        let hold = StubEngine.Gate()
+        defer { hold.open() }
+        let engine = StubEngine(name: "a", holdsAfterFirstToken: hold)
+        let remote = try await Self.connect(to: EngineServer(engines: [engine], version: "1"))
+        let loaded = try await remote.engines[0].open(model)
+        var events = loaded.generate(EngineRequest(promptTokens: [1])).makeAsyncIterator()
+        #expect(try await events.next() == .tokens([1]))
+        remote.disconnect()
+        await #expect(throws: RemoteEngineError.disconnected) { _ = try await loaded.tokenize("new") }
+        #expect(engine.log.closed.isEmpty)
+        hold.open()
+        #expect(try await events.next() == .tokens([2]))
+        #expect(try await events.next() == .tokens([3]))
+        guard case .finished = try await events.next() else {
+            Issue.record("Disconnect interrupted the generation")
+            return
+        }
+        #expect(try await events.next() == nil)
+        await remote.disconnected()
+        #expect(engine.log.closed == [model.id])
+    }
+
+    @Test("Cancelling the last generation completes a pending disconnect")
+    func cancelDuringDisconnect() async throws {
+        let engine = StubEngine(name: "a", stallsAfterFirstToken: true)
+        let remote = try await Self.connect(to: EngineServer(engines: [engine], version: "1"))
+        let loaded = try await remote.engines[0].open(model)
+        let consumer = Task {
+            for try await event in loaded.generate(EngineRequest(promptTokens: [1])) {
+                if case .tokens = event {
+                    remote.disconnect()
+                    return
+                }
+            }
+        }
+        try await consumer.value
+        await remote.disconnected()
+        #expect(engine.log.closed == [model.id])
+    }
+
     @Test("A remote stream runs to its end after the app lets go of the engine and model it came from, and then the model closes")
     func aStreamOutlivesItsModel() async throws {
         let hold = StubEngine.Gate()
