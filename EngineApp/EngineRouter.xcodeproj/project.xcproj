@@ -18,7 +18,7 @@
       "kind": "remote",
       "repository": "https://github.com/sparkle-project/Sparkle",
       "version": {
-        "version": "2.10.1",
+        "up-to-next-minor-version": "2.10.1",
       },
     },
   ],
@@ -29,21 +29,27 @@
       "children": [
         { "path": "main.swift", "target-membership": [ "EngineRouterApp/compile-sources" ] },
         { "path": "Agent.swift", "target-membership": [ "EngineRouterApp/compile-sources" ] },
-        { "path": "Engines.swift", "target-membership": [ "EngineRouterApp/compile-sources", "EngineRouterAppTests/compile-sources" ] },
+        {
+          "path": "Engines.swift",
+          "target-membership": [
+            "EngineRouterApp/compile-sources",
+            "EngineRouterAppTests/compile-sources",
+          ],
+        },
         { "path": "EngineRouterApp.swift", "target-membership": [ "EngineRouterApp/compile-sources" ] },
         { "path": "Info.plist" },
         { "path": "EngineRouter.entitlements" },
         { "path": "Worker.entitlements" },
         { "path": "com.starlingprotocol.enginerouter.agent.plist" },
       ],
-    }, {
-      "kind": "folder",
-      "path": "Tests",
-      "target-membership": [ "EngineRouterAppTests" ],
-    }, {
+    },
+    { "kind": "folder", "path": "Tests", "target-membership": [ "EngineRouterAppTests" ] },
+    {
       "kind": "folder",
       "path": "../Tests/EngineRouterTests",
-      "target-membership": [ "EngineRouterAppTests" ],
+      "target-membership": [
+        "EngineRouterAppTests",
+      ],
       "membership-exceptions": [
         {
           "target": "EngineRouterAppTests",
@@ -90,10 +96,10 @@
         }, {
           "kind": "script",
           "name": "Embed and Describe Companion Engines",
-          "run-on-every-build": true,
           "output-paths": [
             "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/engines.json",
           ],
+          "run-on-every-build": true,
           "shell": "/bin/sh",
           "script": [
             "# Each embedded engine describes itself in a process of its own, so the agent",
@@ -117,12 +123,19 @@
       ],
       "package-product-members": [
         {
+          "product-name": "Sparkle",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
           "package": "..",
-          "product-name": "EngineRouterRemote",
+          "product-name": "EngineRouterLocalCode",
           "build-phase": { "build-phase": "frameworks" },
         }, {
           "package": "..",
           "product-name": "EngineRouterMLXServe",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "..",
+          "product-name": "EngineRouterRemote",
           "build-phase": { "build-phase": "frameworks" },
         }, {
           "package": "..",
@@ -131,13 +144,6 @@
         }, {
           "package": "..",
           "product-name": "EngineRouterVMLX",
-          "build-phase": { "build-phase": "frameworks" },
-        }, {
-          "package": "..",
-          "product-name": "EngineRouterLocalCode",
-          "build-phase": { "build-phase": "frameworks" },
-        }, {
-          "product-name": "Sparkle",
           "build-phase": { "build-phase": "frameworks" },
         },
       ],
@@ -157,17 +163,17 @@
           "$(inherited)",
           "@executable_path/../Frameworks",
         ],
+        "LOCAL_CODE_LIBRARY": "",
+        "MAGNITUDE_WORKER": "",
         "MARKETING_VERSION": "0.1.0",
         "MLX_SERVE_LIBRARY": "",
-        "TENSORFOLD_LIBRARY": "",
-        "MAGNITUDE_WORKER": "",
-        "VMLX_HELPER": "",
-        "LOCAL_CODE_LIBRARY": "",
         "PRODUCT_BUNDLE_IDENTIFIER": "com.starlingprotocol.enginerouter",
         "PRODUCT_MODULE_NAME": "EngineRouterApp",
         "PRODUCT_NAME": "EngineRouter",
         "REGISTER_APP_GROUPS": "YES",
         "SWIFT_VERSION": "6.0",
+        "TENSORFOLD_LIBRARY": "",
+        "VMLX_HELPER": "",
       },
     }, {
       "name": "EngineRouterAppTests",
@@ -194,15 +200,15 @@
           "build-phase": { "build-phase": "frameworks" },
         }, {
           "package": "..",
+          "product-name": "EngineRouterRemote",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "..",
           "product-name": "EngineRouterTensorFold",
           "build-phase": { "build-phase": "frameworks" },
         }, {
           "package": "..",
           "product-name": "EngineRouterVMLX",
-          "build-phase": { "build-phase": "frameworks" },
-        }, {
-          "package": "..",
-          "product-name": "EngineRouterRemote",
           "build-phase": { "build-phase": "frameworks" },
         },
       ],
