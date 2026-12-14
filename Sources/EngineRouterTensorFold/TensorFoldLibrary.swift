@@ -115,6 +115,25 @@ final class TensorFoldLibrary: @unchecked Sendable {
         self.buildInfo = nil
     }
 
+    /// TensorFold 1.4.2 can exhaust a dispatch worker's stack in qwen27_served.attach.
+    /// Serialize opens with closes on the same queue, giving only the loader a larger stack.
+    func onLoader<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            Self.queue.async {
+                let finished = DispatchSemaphore(value: 0)
+                let loader = Thread {
+                    defer { finished.signal() }
+                    continuation.resume(with: Result { try body() })
+                }
+                loader.name = "enginerouter.tensorfold.open"
+                loader.qualityOfService = .userInitiated
+                loader.stackSize = 8 * 1024 * 1024
+                loader.start()
+                finished.wait()
+            }
+        }
+    }
+
     /// Runs a blocking library call on ``queue``.
     func onQueue<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in

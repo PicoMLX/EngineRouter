@@ -71,6 +71,7 @@ def check(binary):
     assert "failure" in result[1]
     assert result[2] == result[4] == {"unreadable": {"contractVersion": 1}}
     assert result[3]["hello"]["engines"] == [description]
+    assert result[3]["hello"]["version"] == description["buildInfo"]["tag"] != ""
     assert result[5] == {"bool": {"_0": False}}
     for index, reason in enumerate(["one local GGUF", "multiple", "local file URL", "memory limit", "closed"], 6):
         assert reason in result[index]["failure"]["_0"]["message"]["_0"], result[index]
@@ -133,7 +134,13 @@ def check_sampling(binary, directory):
                     "generatedTokenCount": 0, "promptTokenCount": 0, "cachedPromptTokenCount": 0,
                     "promptTime": 0, "generationTime": 0,
                 }, completion
-            assert call(11, "close", model=handle) == {"done": {}}
+            # Ask for the first greedy token as a stop. The worker must
+            # report its ID without publishing it to the caller.
+            request = dict(promptTokens=prompt, maxTokens=5, temperature=0, stopTokens=[greedy[0]])
+            tokens, completion = call(11, "generate", model=handle, request=request)
+            assert tokens == [] and completion["generatedTokenCount"] == 0
+            assert completion["reason"] == {"stop": {}} and completion["stopToken"] == greedy[0]
+            assert call(12, "close", model=handle) == {"done": {}}
         finally:
             worker.stdin.close()
             worker.wait()

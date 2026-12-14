@@ -1,0 +1,139 @@
+diff --git a/Libraries/MLXLMCommon/BatchEngine/BatchEngine.swift b/Libraries/MLXLMCommon/BatchEngine/BatchEngine.swift
+index 7d0e26e5..42807e25 100644
+--- a/Libraries/MLXLMCommon/BatchEngine/BatchEngine.swift
++++ b/Libraries/MLXLMCommon/BatchEngine/BatchEngine.swift
+@@ -302,4 +302,7 @@ public actor BatchEngine {
+     private static let logger = Logger(subsystem: "vmlx", category: "BatchEngine")
+
++    /// The exact set consulted by raw submit(), for Pico's compatibility check.
++    public var picoStopTokenIDs: Set<Int> { stopTokenIDs }
++
+     /// Set of token IDs that signal end of generation for this model.
+     private let stopTokenIDs: Set<Int>
+@@ -1180,5 +1183,6 @@ public actor BatchEngine {
+                         unclosedReasoning: unclosed,
+                         toolCallProtocolFailure: toolCallProcessor?.toolCallProtocolFailure,
+-                        generationFailure: info.generationFailure)
++                        generationFailure: info.generationFailure,
++                        stopTokenID: stopMatched ? nil : info.stopTokenID)
+                     terminationState.markCompleted()
+                     if ProcessInfo.processInfo.environment["VMLX_CACHE_FETCH_TRACE"] == "1" {
+@@ -3249,5 +3253,5 @@ public actor BatchEngine {
+         // Check EOS on first generated token before yielding
+         if stopTokenIDs.contains(tokenID) {
+-            finishSlot(&slot, reason: .stop)
++            finishSlot(&slot, reason: .stop, stopTokenID: tokenID)
+             slot.isFinished = true
+         } else {
+@@ -3379,5 +3383,5 @@ public actor BatchEngine {
+         // Stop conditions (same rules as uncompiled path).
+         if stopTokenIDs.contains(tokenID) {
+-            finishSlot(&slot, reason: .stop)
++            finishSlot(&slot, reason: .stop, stopTokenID: tokenID)
+             slot.isFinished = true
+         } else {
+@@ -3646,5 +3650,5 @@ public actor BatchEngine {
+             }
+             slot.pendingOutputToken = nil
+-            finishSlot(&slot, reason: .stop)
++            finishSlot(&slot, reason: .stop, stopTokenID: tokenID)
+             slot.isFinished = true
+             return
+@@ -4030,5 +4034,6 @@ public actor BatchEngine {
+     private func finishSlot(
+         _ liveSlot: inout BatchSlot, reason: GenerateStopReason,
+-        generationFailure: GenerationFailure? = nil
++        generationFailure: GenerationFailure? = nil,
++        stopTokenID: Int? = nil
+     ) {
+         var slot = liveSlot
+@@ -4065,5 +4070,6 @@ public actor BatchEngine {
+             generationTime: decodeTime,
+             stopReason: reason,
+-            generationFailure: generationFailure
++            generationFailure: generationFailure,
++            stopTokenID: stopTokenID
+         )
+
+diff --git a/Libraries/MLXLMCommon/Evaluate.swift b/Libraries/MLXLMCommon/Evaluate.swift
+index 994583d1..2dd060fb 100644
+--- a/Libraries/MLXLMCommon/Evaluate.swift
++++ b/Libraries/MLXLMCommon/Evaluate.swift
+@@ -6501,4 +6501,12 @@ public struct GenerateCompletionInfo: Sendable {
+     public let generationFailure: GenerationFailure?
+
++    /// The stop token that ended this generation, when ``stopReason`` is
++    /// `.stop` because the model sampled an EOS/stop token. The token is not
++    /// among the yielded tokens and is not counted in
++    /// ``generationTokenCount``. `nil` for every other ending (length,
++    /// cancellation, early finish, text stop strings) and for producers that
++    /// do not report it.
++    public let stopTokenID: Int?
++
+     /// The number of tokens processed per second during the prompt phase.
+     ///
+@@ -6534,5 +6542,6 @@ public struct GenerateCompletionInfo: Sendable {
+         dflash2Stats: DFlash2GenerationStats? = nil,
+         toolCallProtocolFailure: ToolCallProtocolFailure? = nil,
+-        generationFailure: GenerationFailure? = nil
++        generationFailure: GenerationFailure? = nil,
++        stopTokenID: Int? = nil
+     ) {
+         self.promptTokenCount = promptTokenCount
+@@ -6548,4 +6557,5 @@ public struct GenerateCompletionInfo: Sendable {
+         self.dflash2Stats = dflash2Stats
+         self.generationFailure = generationFailure
++        self.stopTokenID = stopTokenID
+     }
+
+diff --git a/Libraries/MLXLMCommon/JangLoader.swift b/Libraries/MLXLMCommon/JangLoader.swift
+index a772ce5a..a575fb08 100644
+--- a/Libraries/MLXLMCommon/JangLoader.swift
++++ b/Libraries/MLXLMCommon/JangLoader.swift
+@@ -1764,4 +1764,46 @@ public struct JangLoader: Sendable {
+     ]
+
++    /// Name prefixes of the temp-directory shims written by
++    /// ``resolveChatTemplateSidecarSubstitution(for:fileManager:)`` and
++    /// ``resolveTokenizerClassSubstitution(for:overrideClass:fileManager:)``.
++    static let temporaryShimDirectoryPrefixes = [
++        "vmlx-tokenizer-shim-", "vmlx-chat-template-shim-",
++    ]
++
++    /// The temp-directory shims behind a resolved tokenizer directory: the
++    /// directory itself when it is one, plus any shim its symlinks point into
++    /// (a tokenizer-class shim links to the chat-template shim it was built
++    /// from). Empty for an ordinary model or tokenizer directory.
++    ///
++    /// The library does not delete them: a model's configuration names the
++    /// shim as its tokenizer source, so a configuration kept and loaded again
++    /// needs it. A caller that knows it will not reload a configuration may
++    /// delete every returned URL once it has released the model.
++    public static func temporaryShimDirectories(
++        behind tokenizerDirectory: URL,
++        fileManager: FileManager = .default
++    ) -> [URL] {
++        let tempRoot = fileManager.temporaryDirectory.resolvingSymlinksInPath().path
++        func isShim(_ url: URL) -> Bool {
++            temporaryShimDirectoryPrefixes.contains { url.lastPathComponent.hasPrefix($0) }
++                && url.deletingLastPathComponent().resolvingSymlinksInPath().path == tempRoot
++        }
++        guard isShim(tokenizerDirectory) else { return [] }
++        var shims = [tokenizerDirectory]
++        let entries =
++            (try? fileManager.contentsOfDirectory(
++                at: tokenizerDirectory, includingPropertiesForKeys: nil)) ?? []
++        for entry in entries {
++            guard let target = try? fileManager.destinationOfSymbolicLink(atPath: entry.path)
++            else { continue }
++            let parent = URL(fileURLWithPath: target, relativeTo: tokenizerDirectory)
++                .standardizedFileURL.deletingLastPathComponent()
++            if isShim(parent), !shims.contains(where: { $0.path == parent.path }) {
++                shims.append(parent)
++            }
++        }
++        return shims
++    }
++
+     /// Like `resolveTokenizerDirectory(for:)` but also fixes
+     /// `tokenizer_class` in `tokenizer_config.json` to an entry that

@@ -8,8 +8,8 @@ fi
 here="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$1"
 out="$(cd "$1" && pwd)"
-export MAGNITUDE_REVISION=7b6ee6945995776aa16ea17b6eebad8363e3d0fc
-sha256=7f2dc917615379ead2fa28dc4af41c3ce8d76940a5dd0cf0e402caf92f497d07
+export MAGNITUDE_REVISION=6b15ae63a1920891f444a830a8880ad31d86edf1
+sha256=c45025dc7272f8238484426bbb030affe1be9752f9b48182e4a705886e62eddb
 archive="$out/magnitude-$MAGNITUDE_REVISION.tar.gz"
 if [[ ! -f "$archive" ]]; then
     curl -fsSL --retry 2 "https://codeload.github.com/magnitudedev/magnitude/tar.gz/$MAGNITUDE_REVISION" -o "$archive.part"
@@ -28,6 +28,9 @@ if ! cmp -s "$here/stop-tokens.patch" "$source_dir/.applied-patch"; then
     (cd "$source_dir/inference" && patch -p1 -f < "$here/stop-tokens.patch")
     cp "$here/stop-tokens.patch" "$source_dir/.applied-patch"
 fi
+# Magnitude tags releases by launcher version. The Rust workspace uses 0.1.0.
+MAGNITUDE_VERSION="$(plutil -extract version raw -expect string "$source_dir/packages/launcher/package.json")"
+export MAGNITUDE_VERSION
 cd "$source_dir/inference"
 destination=engine/src/bin/enginerouter-magnitude
 mkdir -p "$destination"

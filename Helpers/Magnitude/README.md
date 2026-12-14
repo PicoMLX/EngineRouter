@@ -1,7 +1,7 @@
 # Magnitude worker for EngineRouter
 
 This binary runs in the **separate EngineRouter app**. It uses the
-[0.3.28 Magnitude source](https://github.com/magnitudedev/magnitude/tree/7b6ee6945995776aa16ea17b6eebad8363e3d0fc/inference/engine)
+[0.3.30 Magnitude source](https://github.com/magnitudedev/magnitude/tree/6b15ae63a1920891f444a830a8880ad31d86edf1/inference/engine)
 and speaks EngineRouterRemote's v1 protocol on standard input and output.
 The app's agent starts it on demand. It does not require a Magnitude
 daemon, an HTTP endpoint, or network access at runtime. Keep the binary
@@ -23,8 +23,10 @@ python3 Helpers/Magnitude/test_worker.py "$out/enginerouter-magnitude"
 Set `MAGNITUDE_WORKER` to the resulting executable's absolute path when
 building the companion. Keep `Magnitude-LICENSE.txt` beside that file.
 The build embeds and signs the worker, copies the license and asks the
-worker for its descriptor. Upgrade the revision, archive hash and tag
-together, then rerun the worker checks and live engine tests.
+worker for its descriptor. The worker takes its release version from
+`packages/launcher/package.json` in the verified archive. Update the
+revision and archive hash together, then rerun the worker checks and
+live engine tests.
 
 The build applies `stop-tokens.patch` only to the private source copy and
 marks its descriptor as modified. Magnitude normally requires exactly the

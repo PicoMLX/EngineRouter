@@ -151,7 +151,7 @@
         "CODE_SIGN_ENTITLEMENTS": "App/EngineRouter.entitlements",
         "CODE_SIGN_STYLE": "Automatic",
         "COMBINE_HIDPI_IMAGES": "YES",
-        "CURRENT_PROJECT_VERSION": "4",
+        "CURRENT_PROJECT_VERSION": "5",
         "DEVELOPMENT_TEAM": "TPKP4XK352",
         "ENABLE_APP_SANDBOX": "YES",
         "ENABLE_DEBUG_DYLIB": "NO",

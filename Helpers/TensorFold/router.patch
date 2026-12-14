@@ -57,8 +57,7 @@
          gpa.free(tokens);
 --- a/zig/build/metal_targets.zig
 +++ b/zig/build/metal_targets.zig
-@@ -95,3 +95,9 @@
-     const mods = metalEngineModules(b, target, optimize, draft_ids);
+@@ -94,2 +94,8 @@
      const metal = mods.metal;
 +    // Like distMetalServer, explicit deployment targets need SDK search paths.
 +    if (b.option([]const u8, "pico-macos-sdk", "macOS SDK for the companion build")) |sdk| {
@@ -67,3 +66,13 @@
 +        metal.addSystemIncludePath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "usr/include" })));
 +    }
      const kernels_mod = embedded(b, if (shaders) lib else no_shaders, "tensorfold.metallib");
+@@ -356,2 +362,3 @@
+     const native_server = metal_server.nativeServer(b, target, optimize, metal, engine, mods.living, api, engines, build_options, test_step, no_compiler);
++    @import("pico_lib.zig").add(b, target, api, engines, no_compiler);
+     @import("forced_paths.zig").metalDevices(b, target, optimize, mods, native_server);
+--- a/zig/build/pico_lib.zig
++++ b/zig/build/pico_lib.zig
+@@ -16,3 +16,2 @@
+     }) });
+-    lib.root_module.addOptions("pico_build_info", @import("pico_build_info.zig").options(b));
+     const install = b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .{ .custom = "native/lib" } } });

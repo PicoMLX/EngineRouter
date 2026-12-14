@@ -18,7 +18,7 @@ use tokio::{
 const CONTRACT: u64 = 1;
 const MAX_FRAME: usize = 64 << 20;
 const NAME: &str = "magnitude";
-const VERSION: &str = "0.3.28";
+const VERSION: &str = env!("MAGNITUDE_VERSION");
 
 fn description() -> Value {
     json!({

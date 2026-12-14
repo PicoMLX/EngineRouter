@@ -65,9 +65,13 @@ listed companion inputs out of Pico Server.
 | [vMLX](../Helpers/VMLX/) | `VMLX_HELPER` | `enginerouter-vmlx-helper` with both SwiftPM resource bundles, `libswiftCompatibilitySpan.dylib` and `VMLX-Licenses/` |
 | [Local Code](../Helpers/LocalCode/README.md) | `LOCAL_CODE_LIBRARY` | `PicoLocalCodeNative.dylib` with `LocalCode-Licenses/` |
 
-For mlx-serve, build the fork at `1acf8961cc6f72b888aef6ab54d42e0fa2c36996`.
-Copy its `LICENSE`, `LICENSE-APACHE-2.0` and `NOTICE` from that revision
-into `MLXServe-Licenses/` beside the library.
+The standard companion builds mlx-serve 26.12.4, TensorFold 1.4.2,
+Magnitude 0.3.30 and the untagged vmlx-swift revision used by Osaurus
+1.0.22. The helper scripts stage the matching notices and resources.
+Use Zig 0.17.1 for mlx-serve and 0.17.0 for TensorFold. Set
+`ZIG_0171_BIN` and `ZIG_0170_BIN` to the respective directories containing
+`zig` in the example below.
+
 Local Code is a separate opt-in build setting for development. See the
 [licence note](../README.md#licence-note) before distributing a build with
 the GPL-3.0 library. Leave that setting empty for the standard build below.
@@ -79,13 +83,14 @@ provisioning when needed.
 
 ```sh
 out="$(mktemp -d /private/tmp/pico-engines.XXXXXX)"
-bash Helpers/TensorFold/build.sh "$out/tf"
+PATH="$ZIG_0171_BIN:$PATH" bash Helpers/MLXServe/build.sh "$out/mlx-serve"
+PATH="$ZIG_0170_BIN:$PATH" bash Helpers/TensorFold/build.sh "$out/tf"
 bash Helpers/Magnitude/build.sh "$out/magnitude"
 bash Helpers/VMLX/build.sh "$out/vmlx"
 xcodebuild -project EngineApp/EngineRouter.xcodeproj -scheme EngineRouterApp \
     -configuration Release -destination 'platform=macOS,arch=arm64' \
     -derivedDataPath "$out/Derived" -onlyUsePackageVersionsFromResolvedFile \
-    MLX_SERVE_LIBRARY=/path/to/libPicoMlxServe.dylib \
+    MLX_SERVE_LIBRARY="$out/mlx-serve/libPicoMlxServe.dylib" \
     TENSORFOLD_LIBRARY="$out/tf/libPicoTensorFold.dylib" \
     MAGNITUDE_WORKER="$out/magnitude/enginerouter-magnitude" \
     VMLX_HELPER="$out/vmlx/enginerouter-vmlx-helper" LOCAL_CODE_LIBRARY= build
@@ -161,10 +166,11 @@ python3 EngineApp/scripts/check_release_engines.py "/path/to/EngineRouter.app"
 
 - The standard release carries exactly mlx-serve, TensorFold, Magnitude and
   vMLX. Each must advertise exclusive model use. The check rejects leftover
-  Local Code files, a stale mlx-serve revision in either the library or
-  `engines.json`, missing worker resources and missing or empty files in
+  Local Code files, stale engine revisions, incorrect version tags,
+  missing worker resources and missing or empty files in
   [the notice list](scripts/release-notices.txt). Review the actual notices
-  when updating dependencies and keep that list and the mlx-serve pin current.
+  when updating dependencies and update that list and the `RELEASE_SOURCES` pins
+  in [the release check](scripts/check_release_engines.py).
 - Run the packaged test above for each engine with a compatible checkpoint
   on supported hardware. Confirm Pico Server lists all four on macOS 26.2
   or newer. Check a chat, cancellation, idle unload and reload for each.

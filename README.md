@@ -134,11 +134,11 @@ is sent as `reasoning_effort`, for a model whose chat format takes it.
 |---|---|---|---|
 | [mlx-swift-lm](https://github.com/PicoMLX/mlx-swift-lm) | Our fork, on the same branch requirement PicoCore uses | MIT | `EngineRouterMLX`, text only, one request at a time per call; see below |
 | [Local Code](https://github.com/drawthingsai/local-code-community) | [Our fork](https://github.com/PicoMLX/local-code-community/tree/engine-router), built locally into a dynamic library | GPL-3.0 | `EngineRouterLocalCode`, macOS only, DeepSeek 4.1 and GLM 5.3 Flash checkpoints; see the licence note |
-| [mlx-serve](https://github.com/ddalcu/mlx-serve) | [Our fork](https://github.com/PicoMLX/mlx-serve/tree/engine-router), built locally into a dynamic library with its own copy of MLX | MIT | `EngineRouterMLXServe`, macOS 26.2 or later, text only; see below |
+| [mlx-serve](https://github.com/ddalcu/mlx-serve) | [26.12.4](https://github.com/ddalcu/mlx-serve/releases/tag/v26.12.4) with the [PicoMLX bridge](Helpers/MLXServe/build.sh), built with its own copy of MLX | MIT | `EngineRouterMLXServe`, macOS 26.2 or later, text only; see below |
 | [Sushi](https://github.com/beamivalice/sushi) EXL3 | Through mlx-serve's vendored EXL3 module | Via mlx-serve | In the mlx-serve library, not yet run with an EXL3 model |
-| [TensorFold](https://github.com/ashhart/TensorFold) | [Pinned fork and bridge](Helpers/TensorFold/README.md) | Apache-2.0 | `EngineRouterTensorFold`, Metal, MLX affine checkpoints, macOS 26+ |
-| [Magnitude](https://github.com/magnitudedev/magnitude) | [Pinned Rust worker](Helpers/Magnitude/README.md) | Apache-2.0 | Companion process, text, one GGUF and matching Hugging Face chat files |
-| [Osaurus](https://github.com/osaurus-ai/osaurus)'s engine, [vmlx-swift](https://github.com/osaurus-ai/vmlx-swift) | [Our fork](https://github.com/PicoMLX/vmlx-swift/tree/engine-router), built into a helper process | MIT | `EngineRouterVMLX`, macOS only, text only, out of process (helper executable or XPC service); see below |
+| [TensorFold](https://github.com/ashhart/TensorFold) | [1.4.2 with the PicoMLX bridge](Helpers/TensorFold/README.md) | Apache-2.0 | `EngineRouterTensorFold`, Metal, MLX affine checkpoints, macOS 26+ |
+| [Magnitude](https://github.com/magnitudedev/magnitude) | [0.3.30 Rust worker](Helpers/Magnitude/README.md) | Apache-2.0 | Companion process, text, one GGUF and matching Hugging Face chat files |
+| [Osaurus](https://github.com/osaurus-ai/osaurus)'s engine, [vmlx-swift](https://github.com/osaurus-ai/vmlx-swift) | [Companion helper](Helpers/VMLX/README.md) using the vmlx-swift revision shipped with Osaurus 1.0.22 | MIT | `EngineRouterVMLX`, macOS only, text only, out of process (helper executable or XPC service); see below |
 
 Each adapter is its own library product. An app that depends only on
 `EngineRouter` links no engine.
@@ -280,20 +280,25 @@ it had only run against a synthetic checkpoint with random weights.
 
 ## Building the mlx-serve library
 
-`EngineRouterMLXServe` loads `libPicoMlxServe.dylib`, which you build from the
-`engine-router` branch of the fork with Xcode,
-[Zig 0.17.0](https://ziglang.org/download/) and CMake:
+Build the companion library on Apple silicon with Xcode, its Metal compiler,
+[Zig 0.17.1](https://ziglang.org/download/) and CMake. Use a new output
+directory.
 
 ```sh
-git clone --branch engine-router https://github.com/PicoMLX/mlx-serve.git
-cd mlx-serve
-git submodule update --init --depth 1 lib/mlx-src lib/mlxc-src
-./scripts/build-mlx-static.sh
-zig build pico-lib -Dpico-only -Doptimize=ReleaseFast
+bash Helpers/MLXServe/build.sh /tmp/pico-mlx-serve
 ```
 
-The library is `zig-out/lib/libPicoMlxServe.dylib`, and `mlx.metallib` has to
-stay beside it. It requires macOS 26.2.
+The script verifies the [upstream tag](https://github.com/ddalcu/mlx-serve/releases/tag/v26.12.4)
+and applies the native library changes from the
+[PicoMLX fork](https://github.com/PicoMLX/mlx-serve/tree/1acf8961cc6f72b888aef6ab54d42e0fa2c36996).
+The [adapter patch](Helpers/MLXServe/router.patch) integrates the release's
+sampler and memory policy with Pico's per-request penalty windows and host
+memory grant. The library reports the upstream tag and revision and marks
+the source as modified.
+
+Pass `/tmp/pico-mlx-serve/libPicoMlxServe.dylib` as `MLX_SERVE_LIBRARY`.
+Keep `mlx.metallib` and `MLXServe-Licenses/` beside it. The library requires
+macOS 26.2 or later.
 
 ```swift
 import EngineRouterMLXServe

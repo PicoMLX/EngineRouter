@@ -14,7 +14,14 @@ ENGINES = {
     "magnitude": "Helpers/enginerouter-magnitude",
     "vmlx": "Helpers/enginerouter-vmlx-helper",
 }
-MLX_SERVE_REVISION = "1acf8961cc6f72b888aef6ab54d42e0fa2c36996"
+# Check the candidate against the approved sources as well as the embedded
+# binaries. An older set of workers can have a perfectly consistent record.
+RELEASE_SOURCES = {
+    "mlx-serve": ("83e69b6f65749c5e677364985e0c1334648226ad", "v26.12.4"),
+    "tensorfold": ("4781e2836f6fe6b01ac423480585fc4cad151317", "v1.4.2"),
+    "magnitude": ("6b15ae63a1920891f444a830a8880ad31d86edf1", "0.3.30"),
+    "vmlx": ("a996ba914e961ba552843905776cf118cfffbe6f", None),
+}
 DEPENDENCIES = (
     "Frameworks/mlx.metallib",
     "Helpers/libswiftCompatibilitySpan.dylib",
@@ -44,8 +51,11 @@ def check_record(record):
         revision = build.get("revision") if isinstance(build, dict) else None
         if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", revision):
             raise ValueError(f"Missing full source revision for {name}")
-        if name == "mlx-serve" and revision != MLX_SERVE_REVISION:
-            raise ValueError(f"Expected mlx-serve {MLX_SERVE_REVISION} in engines.json, found {revision}")
+        expected_revision, tag = RELEASE_SOURCES[name]
+        if revision != expected_revision:
+            raise ValueError(f"Expected {name} {expected_revision} in engines.json, found {revision}")
+        if build.get("tag") != tag:
+            raise ValueError(f"Unexpected {name} version in engines.json, expected {tag}, found {build.get('tag')}")
         settings = item.get("samplingSettings")
         if not isinstance(settings, list) or not all(isinstance(v, str) for v in settings):
             raise ValueError(f"Missing samplingSettings for {name}")

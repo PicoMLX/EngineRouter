@@ -17,9 +17,14 @@ import PackageDescription
 // and whose main.swift calls `VMLXHelper.runXPCService()`; see EngineRouter's
 // README.
 
-// The PicoMLX fork of the engine the Osaurus app uses, on the branch that
-// holds our changes until they land upstream.
-let vmlxSwift: Package.Dependency = .package(url: "https://github.com/PicoMLX/vmlx-swift", branch: "engine-router")
+// The companion applies Pico's adapter patch to a pinned Osaurus checkout.
+// Standalone and XPC builds use the fork containing the same adapter APIs.
+let vmlxSwift: Package.Dependency
+if let revision = Context.environment["PICO_VMLX_COMPANION_REVISION"] {
+    vmlxSwift = .package(url: "https://github.com/osaurus-ai/vmlx-swift", revision: revision)
+} else {
+    vmlxSwift = .package(url: "https://github.com/PicoMLX/vmlx-swift", branch: "engine-router")
+}
 let vmlxSwiftPackage = "vmlx-swift"
 
 let package = Package(
