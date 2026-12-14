@@ -101,6 +101,24 @@ enum Engines {
         Kind(rawValue: name)?.supportedHere == true
     }
 
+    /// The host can be universal while a helper or native library is thin.
+    /// Inspect the signed files without loading any native engine.
+    static func hasCompatibleBinary(_ name: String) -> Bool {
+        guard let kind = Kind(rawValue: name) else { return false }
+        return supportsCurrentArchitecture(at: kind.url)
+    }
+
+    static func supportsCurrentArchitecture(at url: URL) -> Bool {
+        guard let types = CFBundleCopyExecutableArchitecturesForURL(url as CFURL) as? [Int32] else { return false }
+        #if arch(arm64)
+        return types.contains(CPU_TYPE_ARM64)
+        #elseif arch(x86_64)
+        return types.contains(CPU_TYPE_X86_64)
+        #else
+        return false
+        #endif
+    }
+
     static func startWorker(_ name: String, version: String, record: ProcessRecord) throws -> EngineProcess {
         if Kind(rawValue: name) == .vmlx {
             // This child doesn't run our --engine entry point. Check the
@@ -183,7 +201,7 @@ enum EngineRecord {
         guard let url = Bundle.main.url(forResource: "engines", withExtension: "json"),
             let data = try? Data(contentsOf: url)
         else { return [] }
-        return decode(data)
+        return decode(data).filter { Engines.hasCompatibleBinary($0.name) }
     }
 
     static func decode(_ data: Data) -> [RemoteEngineDescription] {

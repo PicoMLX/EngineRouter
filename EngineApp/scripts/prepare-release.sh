@@ -22,8 +22,7 @@ build=$(plist CFBundleVersion)
 [[ $version =~ ^[0-9]+(\.[0-9]+){0,2}$ && $build =~ ^[1-9][0-9]*$ ]] || fail "Use a numeric stable version and a positive integer build."
 [[ $(plist CFBundleIdentifier) == "$bundle_id" && $(plist SUFeedURL) == "$feed_url" ]] || fail "Unexpected app identity or update feed."
 [[ -x "$app/Contents/Frameworks/Sparkle.framework/Sparkle" ]] || fail "Missing Sparkle framework."
-/usr/bin/plutil -extract 0.name raw -o /dev/null "$app/Contents/Resources/engines.json" \
-    || fail "The release needs an embedded engine. See EngineApp/README.md for build settings."
+python3 "$source_dir/scripts/check_release_engines.py" "$app"
 existing=$(/usr/bin/xmllint --xpath "count(/rss/channel/item/*[local-name()='version' and number(.) >= $build])" "$feed")
 [[ $existing == 0 ]] || fail "Build $build must be higher than every published build."
 

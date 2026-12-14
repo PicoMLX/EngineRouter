@@ -112,6 +112,7 @@ struct VMLXEngineTests {
         let connection = try await RemoteEngines.connect(
             app: "test", toServer: worker.toProcess, fromServer: worker.fromProcess)
         #expect(connection.engines.map(\.name) == ["vmlx"])
+        #expect(connection.engines[0].isExclusive)
         let waited = ExitSignal()
         let wait = Task {
             await worker.exited()
@@ -175,12 +176,42 @@ struct VMLXEngineTests {
             architectures: ["qwen3_5"], weightFormats: ["affine", "unquantized"]))
         #expect(engine.buildInfo == EngineBuildInfo(revision: "0123456789abcdef0123456789abcdef01234567", dirty: true))
         let loaded = try await engine.open(model)
-        let other = try await engine.open(EngineModel(id: "n", directory: URL(fileURLWithPath: "/models/n")))
+        #expect(engine.isExclusive)
+        let next = EngineModel(id: "n", directory: URL(fileURLWithPath: "/models/n"))
+        await #expect(throws: RouterError.exclusiveConflict(openModels: [model.id])) {
+            _ = try await engine.open(next)
+        }
         #expect(!loaded.acceptsStopTokens)
         #expect(try await loaded.stopTokens() == [9, 12])
+        await loaded.close()
+        let other = try await engine.open(next)
         #expect(try await other.stopTokens() == [])
         await other.close()
-        await loaded.close()
+    }
+
+    @Test("A vMLX open reserves its slot before loading and gives it back on failure", .timeLimit(.minutes(1)))
+    func exclusiveDuringOpen() async throws {
+        let opened = ExitSignal()
+        let helper = FakeHelper { request, helper in
+            switch request.op {
+            case "hello": helper.send(#"{"id":\#(request.id),"result":{"protocol":1}}"#)
+            case "open" where request.directory == "/models/m": opened.signal()
+            case "open": helper.send(#"{"id":\#(request.id),"result":{"model":7}}"#)
+            default: helper.send(#"{"id":\#(request.id),"result":{}}"#)
+            }
+        }
+        let engine = try await VMLXEngine(connection: helper.connection)
+        let first = Task { try await engine.open(model) }
+        await opened.wait()
+        let next = EngineModel(id: "n", directory: URL(fileURLWithPath: "/models/n"))
+        await #expect(throws: RouterError.exclusiveConflict(openModels: [model.id])) {
+            _ = try await engine.open(next)
+        }
+        let open = try #require(helper.requests.last)
+        helper.send(#"{"id":\#(open.id),"error":"unavailable"}"#)
+        await #expect(throws: VMLXError.helper("unavailable")) { _ = try await first.value }
+        let second = try await engine.open(next)
+        await second.close()
     }
 
     @Test
@@ -369,10 +400,14 @@ struct VMLXEngineTests {
         let helper = FakeHelper.greeting { request, _ in
             if request.op == "close" { closeRequest.withLock { $0 = request.id } }
         }
-        let loaded = try await VMLXEngine(connection: helper.connection).open(model)
+        let engine = try await VMLXEngine(connection: helper.connection)
+        let loaded = try await engine.open(model)
 
         let first = Task { await loaded.close() }
         while closeRequest.withLock({ $0 }) == nil { await Task.yield() }
+        await #expect(throws: RouterError.exclusiveConflict(openModels: [model.id])) {
+            _ = try await engine.open(model)
+        }
         let secondReturned = Mutex(false)
         let second = Task {
             await loaded.close()

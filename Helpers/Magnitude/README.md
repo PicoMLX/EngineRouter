@@ -81,7 +81,9 @@ files Pico uses for chat and tool formatting.
 * The engine is exclusive. Its load preview estimates the startup charge,
   and its live allocation census reports active memory. Its runtime manages
   memory growth, so the worker does not accept a fixed memory cap or promise
-  explicit cache trimming.
+  explicit cache trimming. The companion retires the worker after model
+  close and waits for its exit before returning the model's reservation.
+  A later open starts a fresh worker.
 * Temperature, top-p, top-k, min-p, seed and per-request stop IDs are
   supported. As in Pico’s MLX path, zero disables top-p or top-k, and
   top-k at or above the vocabulary size keeps every token. Magnitude's

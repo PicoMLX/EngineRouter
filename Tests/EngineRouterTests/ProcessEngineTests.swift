@@ -54,6 +54,77 @@ struct ProcessEngineTests {
         #expect(limits.withLock { $0 } == [100, 100])
     }
 
+    @Test("Magnitude retires after close and a new open waits for actual process exit")
+    func magnitudeWorkerExitsOnClose() async throws {
+        let launcher = Launcher { n in PausingEngine(name: "magnitude", isExclusive: true, tokens: [n]) }
+        let engine = Self.engine(launcher, exitGrace: .seconds(20),
+                                 description: PausingEngine(name: "magnitude", isExclusive: true, tokens: []))
+        var loaded = try await engine.open(model)
+        // No successful generation to reset the crash count between closes.
+        for n in 1...4 {
+            let worker = launcher.process(n)
+            let closed = ExitSignal()
+            let closing = Task { [loaded] in
+                await loaded.close()
+                closed.signal()
+            }
+            try #require(try await worker.inputEnds(within: .seconds(3)))
+            let next = Task { try await engine.open(model) }
+            try await RemoteEngineTests.giveTimeToReturnEarly()
+            #expect(!closed.hasSignalled)
+            #expect(launcher.count == n)
+            worker.crash()
+            await closing.value
+            #expect(!worker.wasKilled)
+            loaded = try await next.value
+            #expect(launcher.count == n + 1)
+        }
+        #expect(try await Self.collect(loaded.generate(request)).first == .tokens([5]))
+        launcher.process(5).crash()
+        await loaded.close()
+    }
+
+    @Test("A Magnitude worker finishes an in-flight inspection, then gets killed if it ignores EOF")
+    func magnitudeWorkerDrainsBeforeExit() async throws {
+        let gate = StubEngine.Gate()
+        defer { gate.open() }
+        let asked = ExitSignal()
+        let closing = ExitSignal()
+        let worker = PausingEngine(name: "magnitude", isExclusive: true, tokens: [1],
+                                   canServeGate: gate, asked: { asked.signal() }, closing: { closing.signal() })
+        let launcher = Launcher { _ in worker }
+        let engine = Self.engine(launcher, exitGrace: .milliseconds(100), description: worker)
+        let loaded = try await engine.open(model)
+        let inspecting = Task { await engine.canServe(model) }
+        await asked.wait()
+        let close = Task { await loaded.close() }
+        await closing.wait()
+        try await RemoteEngineTests.giveTimeToReturnEarly()
+        #expect(!launcher.process(1).wasKilled)
+        gate.open()
+        #expect(await inspecting.value)
+        await close.value
+        #expect(launcher.process(1).wasKilled)
+        #expect(launcher.count == 1)
+    }
+
+    @Test("Old vMLX records still allow just one open model across the agent")
+    func oldVMLXRecordIsExclusive() async throws {
+        let worker = PausingEngine(name: "vmlx", tokens: [1])
+        let launcher = Launcher { _ in worker }
+        let engine = Self.engine(launcher, description: worker)
+        #expect(engine.isExclusive)
+        let loaded = try await engine.open(model)
+        await #expect(throws: RouterError.exclusiveConflict(openModels: [model.id])) {
+            _ = try await engine.open(EngineModel(id: "other", directory: model.directory))
+        }
+        await loaded.close()
+        let another = try await engine.open(model)
+        #expect(launcher.count == 1)
+        await another.close()
+        launcher.process(1).crash()
+    }
+
     @Test("A request that had produced tokens fails once its process has exited, and the app hears that the engine's process ended")
     func aRequestWithTokensFailsOnceTheProcessHasExited() async throws {
         let launcher = Launcher { _ in PausingEngine(tokens: [1]) }
@@ -519,8 +590,8 @@ final class ServerSockets: Sendable {
 /// process ends when `pauses` says so, or else finish. Unless `pauses` is
 /// given, a request with `maxTokens` 1 waits.
 struct PausingEngine: InferenceEngine {
-    let name = "pausing"
-    let isExclusive = false
+    var name = "pausing"
+    var isExclusive = false
     let acceptsMemoryLimit = true
     let samplingSettings: Set<SamplingSetting> = [.seed]
     let tokens: [Int]

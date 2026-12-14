@@ -112,6 +112,30 @@ struct EngineAppLiveTests {
         #expect(await engineContractViolations(of: try engine(), model: try model, prompt: "The capital of France is") == [])
     }
 
+    @Test("Closing Magnitude retires the native allocator and a fresh process serves the next turn",
+          .enabled(if: LiveEngineApp.name == "magnitude"), .timeLimit(.minutes(5)))
+    func magnitudeReopensInANewProcess() async throws {
+        let started = Started()
+        let engine = try engine(started: started)
+        let model = try model
+        for expected in 1...2 {
+            let loaded = try await engine.open(model)
+            do {
+                let prompt = try await loaded.tokenize("The capital of France is")
+                let reply = try await ProcessEngineTests.collect(loaded.generate(
+                    EngineRequest(promptTokens: prompt, maxTokens: 5, temperature: 0)))
+                #expect(reply.last.map(ProcessEngineTests.isFinished) == true)
+            } catch {
+                await loaded.close()
+                throw error
+            }
+            await loaded.close()
+            let workers = started.processes.withLock { $0 }
+            try #require(workers.count == expected)
+            await workers[expected - 1].exited()
+        }
+    }
+
     @Test("A request whose process ends before its first token runs again in a new process, with the same reply",
           .enabled(if: LiveEngineApp.name == "mlx-serve"), .timeLimit(.minutes(10)))
     func aRequestRunsAgainAfterACrash() async throws {

@@ -15,7 +15,9 @@ import Synchronization
 /// Store sandbox, so a sandboxed app uses the XPC service; see the README.
 public struct VMLXEngine: InferenceEngine {
     public let name = "vmlx"
-    public let isExclusive = false
+    /// The helper reports a process-wide memory snapshot and cannot enforce
+    /// per-model cache limits. Concurrent requests still batch on one model.
+    public let isExclusive = true
     public let modelSupport: EngineModelSupport?
     public let buildInfo: EngineBuildInfo?
 
@@ -134,11 +136,19 @@ public struct VMLXEngine: InferenceEngine {
     }
 
     public func open(_ model: EngineModel) async throws -> any LoadedModel {
-        let opened = try await helper.connection.call("open", ["directory": model.directory.path])
-        guard let handle = opened.model else {
-            throw VMLXError.helper("The vmlx helper opened no model.")
+        // The helper is shared by copies of the engine, including callers
+        // opening directly without a Router. Reserve before the first await.
+        try helper.reserve(model.id)
+        do {
+            let opened = try await helper.connection.call("open", ["directory": model.directory.path])
+            guard let handle = opened.model else {
+                throw VMLXError.helper("The vmlx helper opened no model.")
+            }
+            return VMLXModel(helper: helper, handle: handle, stops: opened.stopTokens)
+        } catch {
+            helper.releaseModel()
+            throw error
         }
-        return VMLXModel(helper: helper, handle: handle, stops: opened.stopTokens)
     }
 }
 
@@ -149,6 +159,18 @@ final class Helper: Sendable {
     /// The helper's `Process`, kept so it is collected when it exits, or the
     /// `NSXPCConnection` to its service.
     private let host: Mutex<AnyObject?>
+    private let modelID = Mutex<String?>(nil)
+
+    func reserve(_ id: String) throws {
+        try modelID.withLock { current in
+            if let current { throw RouterError.exclusiveConflict(openModels: [current]) }
+            current = id
+        }
+    }
+
+    func releaseModel() {
+        modelID.withLock { $0 = nil }
+    }
 
     init(connection: HelperConnection, host: sending AnyObject?) {
         self.connection = connection
@@ -268,7 +290,7 @@ final class VMLXModel: LoadedModel {
         }
     }
 
-    /// The helper's MLX figures, which every model open in it shares.
+    /// The helper's MLX figures for its sole model.
     func memory() async -> EngineMemory {
         guard let result = try? await connection().call("memory", ["model": handle]) else {
             return EngineMemory(active: 0, cache: 0, peak: 0)
@@ -287,7 +309,9 @@ final class VMLXModel: LoadedModel {
             if let closing { return closing }
             let task = Task<Void, Never> { [helper, handle] in
                 // The helper ends every request on the model, then lets it go.
-                _ = try? await helper.connection.call("close", ["model": handle])
+                if (try? await helper.connection.call("close", ["model": handle])) != nil {
+                    helper.releaseModel()
+                }
             }
             closing = task
             return task

@@ -58,6 +58,10 @@ public struct RemoteEngineDescription: Codable, Equatable, Sendable {
     public var isExclusive: Bool
     public var acceptsMemoryLimit: Bool
 
+    /// Older vMLX records advertised concurrent models even though the
+    /// helper has one memory pool and no per-model memory limits.
+    var requiresExclusiveUse: Bool { isExclusive || name == "vmlx" || name == "magnitude" }
+
     /// What `engine` reports about itself. A ``ProcessEngine`` takes this
     /// from a record, so nothing loads the engine to list it.
     public init(_ engine: any InferenceEngine) {
@@ -118,6 +122,8 @@ struct RemoteRequest: Codable, Equatable, Sendable {
 
     var id: UInt64
     var call: Call
+    /// On hello only. Version 1 peers can ignore the extra JSON key.
+    var observeUpdates: Bool?
 }
 
 /// A server's answer to the request with the same ID.
@@ -147,6 +153,10 @@ struct RemoteReply: Codable, Equatable, Sendable {
 
     var id: UInt64
     var result: Result
+    /// The hello reply acknowledges the subscription with the current
+    /// state. Later, an id-zero notification asks the client to reconnect
+    /// when idle. Older agents leave this nil and never send notifications.
+    var updatePending: Bool?
 
     /// Whether this is the last answer to its request. Events leave a request
     /// running until the one that finishes it.
@@ -233,7 +243,7 @@ final class FrameWriter: Sendable {
     }
 
     func close() {
-        try? handle.close()
+        writing.withLock { _ in try? handle.close() }
     }
 }
 

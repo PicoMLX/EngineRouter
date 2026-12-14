@@ -65,8 +65,9 @@ listed companion inputs out of Pico Server.
 | [vMLX](../Helpers/VMLX/) | `VMLX_HELPER` | `enginerouter-vmlx-helper` with both SwiftPM resource bundles, `libswiftCompatibilitySpan.dylib` and `VMLX-Licenses/` |
 | [Local Code](../Helpers/LocalCode/README.md) | `LOCAL_CODE_LIBRARY` | `PicoLocalCodeNative.dylib` with `LocalCode-Licenses/` |
 
-For mlx-serve, copy the fork's `LICENSE`, `LICENSE-APACHE-2.0` and `NOTICE`
-from the same source revision into `MLXServe-Licenses/` beside the library.
+For mlx-serve, build the fork at `1acf8961cc6f72b888aef6ab54d42e0fa2c36996`.
+Copy its `LICENSE`, `LICENSE-APACHE-2.0` and `NOTICE` from that revision
+into `MLXServe-Licenses/` beside the library.
 Local Code is a separate opt-in build setting for development. See the
 [licence note](../README.md#licence-note) before distributing a build with
 the GPL-3.0 library. Leave that setting empty for the standard build below.
@@ -87,8 +88,9 @@ xcodebuild -project EngineApp/EngineRouter.xcodeproj -scheme EngineRouterApp \
     MLX_SERVE_LIBRARY=/path/to/libPicoMlxServe.dylib \
     TENSORFOLD_LIBRARY="$out/tf/libPicoTensorFold.dylib" \
     MAGNITUDE_WORKER="$out/magnitude/enginerouter-magnitude" \
-    VMLX_HELPER="$out/vmlx/enginerouter-vmlx-helper" build
+    VMLX_HELPER="$out/vmlx/enginerouter-vmlx-helper" LOCAL_CODE_LIBRARY= build
 app="$out/Derived/Build/Products/Release/EngineRouter.app"
+python3 EngineApp/scripts/check_release_engines.py "$app"
 codesign --verify --deep --strict "$app"
 plutil -p "$app/Contents/Resources/engines.json"
 ```
@@ -139,14 +141,41 @@ controls automatic checks and downloads. Debug builds, the launch agent,
 workers and build tools never start the updater.
 
 When the app bundle is replaced, the old agent stops accepting new sessions.
-It exits after its clients disconnect and their models close. The next
-connection starts the updated agent through launchd. A person who only runs
-the background agent needs to open the app for update checks.
+It asks subscribed clients to reconnect once idle and exits after its clients
+disconnect and their models close. The next connection starts the updated
+agent through launchd. For an older agent without this notification,
+use **Settings → Engines → Reconnect** in Pico Server after replacing
+the app. Older clients may need a restart. Check the connected build number.
+A person who only runs the background agent needs to open the app for update
+checks. Install the first updater-enabled release manually.
+
+### Check a release candidate
+
+Run these checks from the repository root with Python 3. The second command
+also runs inside `prepare-release.sh` before signing the update archive.
+
+```sh
+python3 -B EngineApp/scripts/test_release_engines.py
+python3 EngineApp/scripts/check_release_engines.py "/path/to/EngineRouter.app"
+```
+
+- The standard release carries exactly mlx-serve, TensorFold, Magnitude and
+  vMLX. Each must advertise exclusive model use. The check rejects leftover
+  Local Code files, a stale mlx-serve revision in either the library or
+  `engines.json`, missing worker resources and missing or empty files in
+  [the notice list](scripts/release-notices.txt). Review the actual notices
+  when updating dependencies and keep that list and the mlx-serve pin current.
+- Run the packaged test above for each engine with a compatible checkpoint
+  on supported hardware. Confirm Pico Server lists all four on macOS 26.2
+  or newer. Check a chat, cancellation, idle unload and reload for each.
+  Check that an older OS lists only its supported engines. The host checks
+  the architecture of each embedded binary when reading the record. The
+  standard arm64 engines require a native Apple silicon process.
 
 ### Publish a stable app update
 
 1. Increment the integer build number for each release. Archive the Release
-   app with the desired engine settings, export with Developer ID, notarize and
+   app with the four standard engine settings, export with Developer ID, notarize and
    staple the ticket. Install the first updater-enabled release manually.
 2. On the release Mac, use the Sparkle tools from the project's resolved
    `SourcePackages/artifacts/sparkle/Sparkle/bin` directory. The signing key
