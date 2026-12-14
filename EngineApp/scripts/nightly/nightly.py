@@ -202,7 +202,14 @@ def pipeline(state, commit, status, check=False, bootstrap=False):
         raise ValueError("Missing last successful verification receipt")
     # A new helper or bridge invalidates cached native outputs. The installer
     # requires the matching baseline to be staged before re-enabling polling.
+    revalidate = False
     if last and last["commit"] != commit:
+        # Changing the scheduler alone must not trigger an empty release.
+        diff = subprocess.run(["git", "diff", "--quiet", last["commit"], commit, "--",
+                               ".", ":(exclude)EngineApp/scripts/nightly"])
+        if diff.returncode not in (0, 1):
+            diff.check_returncode()
+        revalidate = bool(diff.returncode)
         diff = subprocess.run(["git", "diff", "--quiet", last["commit"], commit, "--", "Helpers"])
         if diff.returncode:
             if not bootstrap:
@@ -218,7 +225,7 @@ def pipeline(state, commit, status, check=False, bootstrap=False):
     if check:
         status["result"] = "checked"
         return
-    if pending or bootstrap or (last and last["commit"] != commit):
+    if pending or bootstrap or revalidate:
         build, version = allocate(state, root / PROJECT, last)
         run = state / "runs" / str(build)
         inputs = run / "inputs"
@@ -240,7 +247,7 @@ def pipeline(state, commit, status, check=False, bootstrap=False):
             except OPERATIONAL + (RuntimeError,) as exc:
                 status["errors"].append(f"{name} deferred. {exc}")
 
-        if selected or bootstrap or (last and last["commit"] != commit):
+        if selected or bootstrap or revalidate:
             accepted = {**pins, **{n: pending[n] for n in selected}}
             for name in pins.keys() - set(selected):
                 subprocess.run(["cp", "-cR", good / name, inputs / name], check=True)

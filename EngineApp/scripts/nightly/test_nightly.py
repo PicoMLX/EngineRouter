@@ -133,6 +133,17 @@ class Nightlies(unittest.TestCase):
         self.assertEqual(self.pipeline(), 0)
         self.assertFalse(self.calls)
 
+    def test_scheduler_update_does_not_reissue_the_same_release(self):
+        self.candidate("tensorfold")
+        self.pipeline()
+        self.calls.clear()
+        updated = "1" * 40
+        shutil.copytree(self.root, self.state / "runtime" / updated)
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)), \
+                patch.object(r, "discover", side_effect=self.offers.__getitem__):
+            job.pipeline(self.state, updated, self.status)
+        self.assertEqual(job.read(self.state / "counter.json"), 6)
+
     def test_retry_success_and_failed_final_bundle_preserve_old(self):
         self.candidate("tensorfold")
         self.assertEqual(self.pipeline("tensorfold", retry=True), 0)

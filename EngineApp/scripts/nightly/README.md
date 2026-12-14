@@ -31,8 +31,9 @@ checks already published build numbers.
 Run from a clean, dedicated, hidden EngineRouter worktree. Keep this worktree
 and its ignored `.build/Nightly` directory while the agent is installed.
 Use an isolated build account with Xcode, Metal tools and Apple Development
-signing for the Pico app group. The native compiler wrapper limits reads and
-writes. Xcode and its tests still execute candidate code as the build user.
+signing for the Pico app group. The wrapper restricts Zig, Rust and worker checks. The vMLX build uses
+Xcode's SwiftPM manifest sandbox with a temporary home directory. Xcode
+and its tests still execute candidate code as the build user.
 Keep production signing credentials on a separate account.
 
 Set `STATE="$PWD/.build/Nightly"` and create it with mode 0700. Stage the
