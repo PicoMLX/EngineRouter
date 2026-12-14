@@ -29,6 +29,14 @@ struct EngineRecordTests {
         #expect(EngineRecord.decode(data) == expected)
     }
 
+    @Test("A worker must contain a binary for the running architecture")
+    func nativeBinary() throws {
+        let executable = try #require(Bundle.main.executableURL)
+        #expect(Engines.supportsCurrentArchitecture(at: executable))
+        #expect(!Engines.supportsCurrentArchitecture(at: executable.appendingPathExtension("missing")))
+        #expect(!Engines.supportsCurrentArchitecture(at: URL(fileURLWithPath: #filePath)))
+    }
+
     @Test("A truncated engine record cannot advertise a partial list")
     func damagedRecord() throws {
         var data = try JSONEncoder().encode([magnitude])

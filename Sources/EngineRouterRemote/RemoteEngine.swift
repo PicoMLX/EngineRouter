@@ -128,11 +128,28 @@ public struct RemoteEngines: Sendable {
     /// once ``waitForClosingModels()`` returns on a new connection.
     public var isConnected: Bool { session.isConnected }
 
+    /// Whether the connected agent has asked for a reconnect when idle.
+    public var isUpdating: Bool { session.isUpdating }
+
     /// Returns once the connection is down, or once the task waiting is
     /// cancelled. The wait holds these engines, and with them the
     /// connection, so cancel it when letting them go.
     public func disconnected() async {
         await session.disconnected()
+    }
+
+    /// True when this agent is draining for an update. False if the agent
+    /// predates update notifications, the connection ends or the wait is
+    /// cancelled. Cancel the wait before retiring a connection.
+    public func waitForUpdate() async -> Bool {
+        await session.waitForUpdate()
+    }
+
+    /// Reject new requests immediately and let existing calls and streams
+    /// finish or be cancelled before closing the request pipe. Await
+    /// disconnected() for the server to close its models and end the session.
+    public func disconnect() {
+        session.disconnect()
     }
 
     /// Returns once every model in ``closingModels`` has closed and its
@@ -160,7 +177,7 @@ public struct RemoteEngine: InferenceEngine {
         buildInfo = description.buildInfo
         modelSupport = description.modelSupport
         samplingSettings = description.samplingSettings
-        isExclusive = description.isExclusive
+        isExclusive = description.requiresExclusiveUse
         acceptsMemoryLimit = description.acceptsMemoryLimit
         self.session = session
     }
@@ -329,9 +346,19 @@ final class RemoteSession: Sendable {
     }
 
     var isConnected: Bool { connection.isOpen }
+    var isUpdating: Bool { connection.isUpdating }
 
     func disconnected() async {
         await connection.ended()
+    }
+
+    func waitForUpdate() async -> Bool {
+        await connection.ended(orUpdating: true)
+        return !Task.isCancelled && connection.isUpdating
+    }
+
+    func disconnect() {
+        connection.drain()
     }
 
     /// The stream keeps the session until it ends, so a stream outlives the
@@ -355,10 +382,13 @@ final class RemoteConnection: Sendable {
     private struct State {
         var nextID: UInt64 = 1
         var waiters: [UInt64: Waiter] = [:]
+        /// Stop admission atomically with checking for active requests.
+        var draining = false
         /// Set once the server's side of the pipe has ended.
         var isClosed = false
-        /// Callers of ``ended()``, each under a number of its own.
-        var endWaiters: [UInt64: CheckedContinuation<Void, Never>] = [:]
+        /// Nil until an agent acknowledges update notifications in hello.
+        var updatePending: Bool?
+        var endWaiters: [UInt64: (orUpdating: Bool, continuation: CheckedContinuation<Void, Never>)] = [:]
         var nextEndWaiter: UInt64 = 1
     }
 
@@ -387,7 +417,9 @@ final class RemoteConnection: Sendable {
             guard let id = register(.reply(continuation)) else {
                 return continuation.resume(throwing: RemoteEngineError.disconnected)
             }
-            if !writer.send(RemoteRequest(id: id, call: call)) { fail(id, with: RemoteEngineError.disconnected) }
+            var request = RemoteRequest(id: id, call: call)
+            if case .hello = call { request.observeUpdates = true }
+            if !writer.send(request) { fail(id, with: RemoteEngineError.disconnected) }
         }
         if let error = Self.error(in: result) { throw error }
         return result
@@ -429,6 +461,20 @@ final class RemoteConnection: Sendable {
         return events
     }
 
+    /// A registered request owns its place even before its frame is sent.
+    /// Leave the writer open for it and for cancellation frames until idle.
+    func drain() {
+        let idle = state.withLock { state in
+            state.draining = true
+            return state.waiters.isEmpty
+        }
+        if idle { writer.close() }
+    }
+
+    private func finishDrainIfIdle() {
+        if state.withLock({ $0.draining && $0.waiters.isEmpty }) { writer.close() }
+    }
+
     /// Ends the pipe to the server, which closes this client's models.
     func close() {
         writer.close()
@@ -454,11 +500,12 @@ final class RemoteConnection: Sendable {
     private func cancel(_ id: UInt64) {
         guard state.withLock({ $0.waiters.removeValue(forKey: id) }) != nil else { return }
         writer.send(RemoteRequest(id: 0, call: .cancel(request: id)))
+        finishDrainIfIdle()
     }
 
     private func register(_ waiter: Waiter) -> UInt64? {
         state.withLock { state in
-            guard !state.isClosed else { return nil }
+            guard !state.isClosed, !state.draining else { return nil }
             let id = state.nextID
             state.nextID += 1
             state.waiters[id] = waiter
@@ -467,8 +514,22 @@ final class RemoteConnection: Sendable {
     }
 
     private func deliver(_ reply: RemoteReply) {
+        if reply.id == 0, reply.updatePending == true {
+            let waiting = state.withLock { state in
+                state.updatePending = true
+                let waiting = state.endWaiters.filter { $0.value.orUpdating }
+                for id in waiting.keys { state.endWaiters[id] = nil }
+                return waiting
+            }
+            for waiter in waiting.values { waiter.continuation.resume() }
+            return
+        }
         let waiter: Waiter? = state.withLock { state in
             guard let waiter = state.waiters[reply.id] else { return nil }
+            // The update can race the greeting. Never forget a notification.
+            if case .hello = reply.result, state.updatePending == nil {
+                state.updatePending = reply.updatePending
+            }
             if reply.endsRequest { state.waiters[reply.id] = nil }
             return waiter
         }
@@ -477,17 +538,20 @@ final class RemoteConnection: Sendable {
         case .stream(let deliver): deliver(.success(reply))
         case nil: break
         }
+        if reply.endsRequest { finishDrainIfIdle() }
     }
 
     private func fail(_ id: UInt64, with error: any Error) {
         finish(state.withLock { $0.waiters.removeValue(forKey: id) }.map { [$0] } ?? [], with: error)
+        finishDrainIfIdle()
     }
 
     var isOpen: Bool { !state.withLock { $0.isClosed } }
+    var isUpdating: Bool { state.withLock { !$0.isClosed && $0.updatePending == true } }
 
     /// Returns once the server's side of the pipe has ended, or once the
     /// calling task is cancelled.
-    func ended() async {
+    func ended(orUpdating: Bool = false) async {
         let id = state.withLock { state in
             defer { state.nextEndWaiter += 1 }
             return state.nextEndWaiter
@@ -496,13 +560,14 @@ final class RemoteConnection: Sendable {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 let waits = state.withLock { state in
                     guard !state.isClosed, !Task.isCancelled else { return false }
-                    state.endWaiters[id] = continuation
+                    if orUpdating, state.updatePending != false { return false }
+                    state.endWaiters[id] = (orUpdating, continuation)
                     return true
                 }
                 if !waits { continuation.resume() }
             }
         } onCancel: {
-            state.withLock { $0.endWaiters.removeValue(forKey: id) }?.resume()
+            state.withLock { $0.endWaiters.removeValue(forKey: id) }?.continuation.resume()
         }
     }
 
@@ -517,7 +582,7 @@ final class RemoteConnection: Sendable {
             return (Array(state.waiters.values), Array(state.endWaiters.values))
         }
         finish(waiters, with: RemoteEngineError.disconnected)
-        for waiter in endWaiters { waiter.resume() }
+        for waiter in endWaiters { waiter.continuation.resume() }
     }
 
     private func finish(_ waiters: [Waiter], with error: any Error) {

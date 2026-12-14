@@ -243,6 +243,48 @@ struct RemoteEngineTests {
         await loaded.close()
     }
 
+    @Test("Disconnect refuses new calls while a generation finishes normally")
+    func disconnectDrainsGeneration() async throws {
+        let hold = StubEngine.Gate()
+        defer { hold.open() }
+        let engine = StubEngine(name: "a", holdsAfterFirstToken: hold)
+        let remote = try await Self.connect(to: EngineServer(engines: [engine], version: "1"))
+        let loaded = try await remote.engines[0].open(model)
+        var events = loaded.generate(EngineRequest(promptTokens: [1])).makeAsyncIterator()
+        #expect(try await events.next() == .tokens([1]))
+        remote.disconnect()
+        await #expect(throws: RemoteEngineError.disconnected) { _ = try await loaded.tokenize("new") }
+        #expect(engine.log.closed.isEmpty)
+        hold.open()
+        #expect(try await events.next() == .tokens([2]))
+        #expect(try await events.next() == .tokens([3]))
+        guard case .finished = try await events.next() else {
+            Issue.record("Disconnect interrupted the generation")
+            return
+        }
+        #expect(try await events.next() == nil)
+        await remote.disconnected()
+        #expect(engine.log.closed == [model.id])
+    }
+
+    @Test("Cancelling the last generation completes a pending disconnect")
+    func cancelDuringDisconnect() async throws {
+        let engine = StubEngine(name: "a", stallsAfterFirstToken: true)
+        let remote = try await Self.connect(to: EngineServer(engines: [engine], version: "1"))
+        let loaded = try await remote.engines[0].open(model)
+        let consumer = Task {
+            for try await event in loaded.generate(EngineRequest(promptTokens: [1])) {
+                if case .tokens = event {
+                    remote.disconnect()
+                    return
+                }
+            }
+        }
+        try await consumer.value
+        await remote.disconnected()
+        #expect(engine.log.closed == [model.id])
+    }
+
     @Test("A remote stream runs to its end after the app lets go of the engine and model it came from, and then the model closes")
     func aStreamOutlivesItsModel() async throws {
         let hold = StubEngine.Gate()
@@ -579,6 +621,28 @@ struct RemoteEngineTests {
         await loaded.close()
     }
 
+    @Test("Only clients subscribing in hello receive update notifications")
+    func optInToUpdateNotifications() async throws {
+        let server = EngineServer(engines: [], version: "1")
+        let older = HandDrivenClient(server)
+        defer { older.end() }
+        older.send(RemoteRequest(id: 1, call: .hello(contractVersion: 1, app: "server")))
+        let hello = try #require(await older.next())
+        #expect(hello.id == 1)
+        #expect(hello.updatePending == nil)
+        await server.announceUpdate()
+        older.send(RemoteRequest(id: 2, call: .waitForClosingModels))
+        #expect(await older.next() == RemoteReply(id: 2, result: .done))
+
+        // A client admitted just before the replacement but not yet greeted.
+        let current = try await Self.connect(to: server)
+        #expect(current.isUpdating)
+        #expect(await current.waitForUpdate())
+        current.disconnect()
+        await current.disconnected()
+        #expect(await current.waitForUpdate() == false)
+    }
+
     @Test("An agent draining for an update finishes existing sessions and refuses new ones")
     func drainWaitsForModelCleanup() async throws {
         let gate = StubEngine.Gate()
@@ -596,18 +660,46 @@ struct RemoteEngineTests {
             let remote = try await RemoteEngines.connect(
                 xpcConnection: NSXPCConnection(listenerEndpoint: listener.endpoint), app: "server")
             let loaded = try await remote.engines[0].open(model)
+            let cancelled = Task { await remote.waitForUpdate() }
+            cancelled.cancel()
+            #expect(await cancelled.value == false)
+            let pending = Task { await remote.waitForUpdate() }
             delegate.drain { drained.signal() }
+            #expect(await pending.value)
+            #expect(await remote.waitForUpdate())
+            #expect(remote.isConnected)
             await #expect(throws: RemoteEngineError.self) {
                 _ = try await RemoteEngines.connect(
                     xpcConnection: NSXPCConnection(listenerEndpoint: listener.endpoint), app: "server")
             }
             #expect(try await loaded.tokenize("hi") == [104, 105])
+            remote.disconnect()
+            await engine.log.waitForCloseStart()
+            #expect(!drained.hasSignalled)
+            gate.open()
+            await remote.disconnected()
+            #expect(!remote.isConnected)
         }
-        await engine.log.waitForCloseStart()
-        #expect(!drained.hasSignalled)
-        gate.open()
         await drained.wait()
         #expect(engine.log.closed == ["a-one"])
+    }
+
+    @Test("An old agent without update notifications keeps serving the new client")
+    func legacyUpdateHandshake() async throws {
+        let server = HandDrivenServer()
+        defer { server.end() }
+        let connecting = Task {
+            try await RemoteEngines.connect(app: "client", toServer: server.toServer, fromServer: server.fromServer)
+        }
+        let hello = try #require(await server.next())
+        #expect(hello.observeUpdates == true)
+        server.answer(hello.id, .hello(
+            contractVersion: 1, version: "1", engines: [RemoteEngineDescription(StubEngine(name: "vmlx"))],
+            closingModels: []))
+        let remote = try await connecting.value
+        #expect(await remote.waitForUpdate() == false)
+        #expect(remote.isConnected)
+        #expect(remote.engines.first?.isExclusive == true)
     }
 
     @Test("An app reaches the engines over XPC, and each side refuses a peer without the signature it requires")

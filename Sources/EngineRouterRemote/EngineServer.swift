@@ -46,6 +46,8 @@ public actor EngineServer {
     private var models: [Int: OpenModel] = [:]
     private var nextHandle = 1
     private var closingWaiters: [ClosingWaiter] = []
+    private var updating = false
+    private var updateObservers: [Int: FrameWriter] = [:]
 
     /// - Parameters:
     ///   - engines: The engines to serve. A client names an engine by its
@@ -112,6 +114,23 @@ public actor EngineServer {
         models.values.filter { $0.app == app && $0.session != session && sessions[$0.session] == nil }
     }
 
+    /// Only clients opting in at hello may receive an unsolicited frame.
+    /// A session accepted just before drain sees the update in its greeting.
+    func observeUpdates(session: Int, writer: FrameWriter) -> Bool {
+        if !updating { updateObservers[session] = writer }
+        return updating
+    }
+
+    /// Tell subscribed clients to disconnect once idle. Existing requests
+    /// can finish. For an XPC listener, use EngineListener.drain instead.
+    public func announceUpdate() {
+        updating = true
+        for writer in updateObservers.values {
+            writer.send(RemoteReply(id: 0, result: .done, updatePending: true))
+        }
+        updateObservers.removeAll()
+    }
+
     /// Counts a model the engine is about to open, and returns its number.
     /// From now until it fails to open or has closed, it holds the server for
     /// its app, even after the session ends: the engine may already be taking
@@ -168,6 +187,7 @@ public actor EngineServer {
     /// The session's pipe has ended. Its models now count as closing.
     func endSession(_ session: Int) {
         sessions[session] = nil
+        updateObservers[session] = nil
         // Nothing waits for a session that has gone. Two sessions waiting on
         // each other's models would otherwise never end.
         closingWaiters.removeAll { waiter in
@@ -214,6 +234,7 @@ public final class EngineListener: NSObject, NSXPCListenerDelegate, RemoteEngine
     /// existing pipes have closed and their models have finished closing.
     public func drain(completion: @escaping @Sendable () -> Void) {
         accepting.withLock { $0 = false }
+        Task { await server.announceUpdate() }
         sessions.notify(queue: .main, execute: completion)
     }
 
@@ -275,7 +296,13 @@ actor ServerSession {
             }
             guard self.app == nil else { return reply(id, .failure(.message(ServerError.secondHello.description))) }
             let greeting = await server.admit(session: self.id, app: app)
-            if case .hello = greeting { self.app = app }
+            if case .hello = greeting {
+                self.app = app
+                if request.observeUpdates == true {
+                    let pending = await server.observeUpdates(session: self.id, writer: writer)
+                    return reply(id, greeting, updatePending: pending)
+                }
+            }
             return reply(id, greeting)
         }
         guard let app else { return reply(id, .failure(.message(ServerError.noHello.description))) }
@@ -368,8 +395,8 @@ actor ServerSession {
         for closing in await server.closeModels(of: id) { await closing.value }
     }
 
-    private func reply(_ id: UInt64, _ result: RemoteReply.Result) {
-        guard !writer.send(RemoteReply(id: id, result: result)) else { return }
+    private func reply(_ id: UInt64, _ result: RemoteReply.Result, updatePending: Bool? = nil) {
+        guard !writer.send(RemoteReply(id: id, result: result, updatePending: updatePending)) else { return }
         // Too large for a message, or the client is gone. A client that is
         // still there learns why instead of waiting.
         writer.send(RemoteReply(id: id, result: .failure(.message(ServerError.answerTooLarge.description))))

@@ -391,9 +391,9 @@ let router = Router(
   again; nothing restarts it.
 - **Starting a process is not allowed inside the App Store sandbox.** A
   sandboxed app runs the helper as an XPC service instead; see below.
-- A model's weights are in the helper's memory, not the app's. `memory`
-  reports the helper's MLX figures, which all models open in it share, and
-  `loadBytes` is the size of the weight files.
+- The helper runs one model at a time. Its `memory` reports process-wide
+  MLX figures, and `loadBytes` is the size of the weight files. Close the
+  current model before opening another.
 - Requests to one model run together in vmlx-swift's batch engine. Its
   in-memory prompt-prefix cache is on, so a repeated prompt reports cached
   prompt tokens; its disk cache is off.

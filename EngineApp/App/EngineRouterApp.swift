@@ -145,7 +145,7 @@ struct AgentView: View {
     }
 
     private static func text(for build: EngineBuildInfo) -> String {
-        let name = build.tag ?? String(build.revision.prefix(8))
+        let name = build.displayVersion ?? "EngineRouter \(AppVersion.current)"
         return build.dirty == true ? "\(name), with local changes" : name
     }
 }

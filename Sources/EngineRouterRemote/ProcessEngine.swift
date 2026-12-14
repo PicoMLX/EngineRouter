@@ -37,7 +37,7 @@ public struct ProcessEngine: InferenceEngine {
     public var buildInfo: EngineBuildInfo? { description.buildInfo }
     public var modelSupport: EngineModelSupport? { description.modelSupport }
     public var samplingSettings: Set<SamplingSetting> { description.samplingSettings }
-    public var isExclusive: Bool { description.isExclusive }
+    public var isExclusive: Bool { description.requiresExclusiveUse }
     public var acceptsMemoryLimit: Bool { description.acceptsMemoryLimit }
 
     /// - Parameters:
@@ -56,7 +56,8 @@ public struct ProcessEngine: InferenceEngine {
         start: @escaping @Sendable () throws -> EngineProcess
     ) {
         self.description = description
-        runner = ProcessRunner(engine: description.name, exitGrace: exitGrace, start: start)
+        runner = ProcessRunner(
+            engine: description.name, isExclusive: description.requiresExclusiveUse, exitGrace: exitGrace, start: start)
     }
 
     /// Lets the engine open `model` again after it stopped with
@@ -186,6 +187,13 @@ actor ProcessRunner {
     private static let closedModel = RemoteEngineError.engine("The model is closed.")
 
     private let engine: String
+    private let isExclusive: Bool
+    /// Magnitude's native allocator can retain buffers after model close.
+    /// End that process before returning its memory to the host's ledger.
+    private var retireOnClose: Bool { engine == "magnitude" }
+    private var exclusiveOpening: String?
+    private var inspections = 0
+    private var inspectionsFinished: ExitSignal?
     private let exitGrace: Duration
     private let start: @Sendable () throws -> EngineProcess
     private var running: Running?
@@ -202,8 +210,9 @@ actor ProcessRunner {
     /// How many processes in a row ended while each model was in use.
     private var crashes: [EngineModel: Int] = [:]
 
-    init(engine: String, exitGrace: Duration, start: @escaping @Sendable () throws -> EngineProcess) {
+    init(engine: String, isExclusive: Bool, exitGrace: Duration, start: @escaping @Sendable () throws -> EngineProcess) {
         self.engine = engine
+        self.isExclusive = isExclusive
         self.exitGrace = exitGrace
         self.start = start
     }
@@ -211,6 +220,18 @@ actor ProcessRunner {
     /// Runs `work` on the engine in its process. When the process ends
     /// first, runs it once more in a new one.
     func onEngine<T: Sendable>(_ work: @Sendable (RemoteEngine) async throws -> T) async throws -> T {
+        // Do not strand an inspection in a process being retired. Earlier
+        // inspections are allowed to finish before sending the worker EOF.
+        if retireOnClose {
+            while let closing = models.values.first?.closing { await closing.value }
+            inspections += 1
+        }
+        defer {
+            if retireOnClose {
+                inspections -= 1
+                if inspections == 0 { inspectionsFinished?.signal() }
+            }
+        }
         var retried = false
         while true {
             do {
@@ -228,6 +249,14 @@ actor ProcessRunner {
     }
 
     func open(_ model: EngineModel, memoryLimit: Int?) async throws -> (key: Int, acceptsStopTokens: Bool, isChat: Bool) {
+        if isExclusive {
+            while let closing = models.values.first?.closing { await closing.value }
+            if let current = exclusiveOpening ?? models.values.first?.model.id {
+                throw RouterError.exclusiveConflict(openModels: [current])
+            }
+            exclusiveOpening = model.id
+        }
+        defer { if isExclusive { exclusiveOpening = nil } }
         beginUse(model)
         defer { endUse(model) }
         var retried = false
@@ -237,7 +266,7 @@ actor ProcessRunner {
                 let key = nextKey
                 nextKey += 1
                 models[key] = OpenModel(
-                    model: model, memoryLimit: memoryLimit, loaded: ends[generation] == nil ? loaded : nil,
+                    model: model, memoryLimit: memoryLimit, loaded: running?.generation == generation ? loaded : nil,
                     generation: generation)
                 return (key, loaded.acceptsStopTokens, isChat)
             } catch RemoteEngineError.disconnected where !retried {
@@ -348,6 +377,21 @@ actor ProcessRunner {
         } else {
             await ends[open.generation]?.value
         }
+        if retireOnClose {
+            if inspections > 0 {
+                let finished = ExitSignal()
+                inspectionsFinished = finished
+                await finished.wait()
+                inspectionsFinished = nil
+            }
+            if let running {
+                running.served.disconnect()
+                await ended(running.generation, planned: true)
+            } else {
+                // The process may have exited during a concurrent close.
+                for end in ends.values { await end.value }
+            }
+        }
         models[key] = nil
     }
 
@@ -357,11 +401,11 @@ actor ProcessRunner {
         if let starting { return try await starting.value }
         let task = Task { try await launch() }
         starting = task
-        defer { starting = nil }
         return try await task.value
     }
 
     private func launch() async throws -> Running {
+        defer { starting = nil }
         for end in ends.values { await end.value }
         let generation = nextGeneration
         nextGeneration += 1
@@ -380,7 +424,7 @@ actor ProcessRunner {
                 throw RemoteEngineError.engine("The process started for \(engine) serves no engine of that name.")
             }
             let running = Running(generation: generation, engine: remote, served: served)
-            if ends[generation] == nil { self.running = running }
+            if processes[generation] != nil, ends[generation] == nil { self.running = running }
             return running
         } catch {
             process.kill()
@@ -425,7 +469,7 @@ actor ProcessRunner {
         // Its process, even one whose pipe ended meanwhile: a close then
         // waits for that process to exit, as `open` has it.
         models[key]?.generation = generation
-        if ends[generation] == nil { models[key]?.loaded = loaded }
+        if running?.generation == generation { models[key]?.loaded = loaded }
         return (loaded, generation)
     }
 
@@ -440,7 +484,7 @@ actor ProcessRunner {
     /// Process `generation` has ended, or its pipe has: its models need a new
     /// one, and each model in use counts a crash. Returns once the process
     /// has exited, ending it if it still runs after the grace period.
-    private func ended(_ generation: Int) async {
+    private func ended(_ generation: Int, planned: Bool = false) async {
         if let end = ends[generation] { return await end.value }
         guard let process = processes[generation] else { return }
         let grace = exitGrace
@@ -459,11 +503,14 @@ actor ProcessRunner {
             }
         }
         ends[generation] = end
-        for (model, count) in inUse where count > 0 { crashes[model, default: 0] += 1 }
+        if !planned {
+            for (model, count) in inUse where count > 0 { crashes[model, default: 0] += 1 }
+        }
         for key in models.keys where models[key]?.generation == generation { models[key]?.loaded = nil }
         if running?.generation == generation { running = nil }
         await end.value
         processes[generation] = nil
+        ends[generation] = nil
     }
 
     private func beginUse(_ model: EngineModel) {

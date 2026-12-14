@@ -17,6 +17,21 @@ public struct EngineBuildInfo: Codable, Equatable, Sendable {
         self.tag = tag
         self.dirty = dirty
     }
+
+    /// The upstream tag, or the version declared in the source of a known
+    /// untagged build. Keep the wire identity intact for worker validation.
+    public var displayVersion: String? {
+        if let tag = tag?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty { return tag }
+        switch revision {
+        case "dbabaeac907f19587a9a304d1a5bd961df361c44",
+             "1acf8961cc6f72b888aef6ab54d42e0fa2c36996":
+            return "26.11.4" // mlx-serve app/Info.plist, CFBundleShortVersionString
+        case "8aef29b16b5f63054142d0e5ec322d61eb722f4b":
+            return "1.3.4" // TensorFold build.zig.zon
+        default:
+            return nil
+        }
+    }
 }
 
 #if os(macOS)
