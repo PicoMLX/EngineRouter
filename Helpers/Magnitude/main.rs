@@ -26,7 +26,8 @@ fn description() -> Value {
         "buildInfo": {"revision": env!("MAGNITUDE_REVISION"), "tag": VERSION, "dirty": true},
         "modelSupport": {
             "architectures": ["lfm2", "lfm2_moe", "lfm3", "qwen3_5", "qwen3_5_text", "qwen3_5_moe",
-                              "llama", "gemma4", "inkling2", "inkling2_loop", "nemotron_h"],
+                              "llama", "gemma4", "inkling2", "inkling2_loop", "nemotron_h",
+                              "deepseek_v41", "deepseek41"],
             "weightFormats": ["gguf"]
         },
         "samplingSettings": ["topK", "minP", "seed"],
@@ -275,6 +276,14 @@ impl Server {
 fn main() -> io::Result<()> {
     magnitude_executor::main("enginerouter-magnitude", || {
         match std::env::args().nth(1).as_deref() {
+            Some("--prepare-worker") => {
+                use magnitude_engine::worker::{
+                    serve_worker, transport::worker_process_transport, WorkerExit,
+                };
+                let served = serve_worker(worker_process_transport()?);
+                let ok = matches!(&served.exit, WorkerExit::Prepared | WorkerExit::Shutdown);
+                served.end_process(i32::from(!ok));
+            }
             Some("--describe-engine") => {
                 serde_json::to_writer(io::stdout(), &description())?;
                 Ok(())

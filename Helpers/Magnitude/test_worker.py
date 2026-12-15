@@ -24,7 +24,7 @@ def check(binary):
     description = json.loads(subprocess.check_output([binary, "--describe-engine"], timeout=15))
     assert description["name"] == "magnitude"
     assert description["modelSupport"]["weightFormats"] == ["gguf"]
-    assert "lfm3" in description["modelSupport"]["architectures"]
+    assert {"lfm3", "deepseek_v41", "deepseek41"} <= set(description["modelSupport"]["architectures"])
     assert description["isExclusive"] and not description["acceptsMemoryLimit"]
     assert set(description["samplingSettings"]) == {"topK", "minP", "seed"}
 
@@ -80,6 +80,41 @@ def check(binary):
         assert "failure" in result[index], result[index]
         assert "closed" in result[index]["failure"]["_0"]["message"]["_0"]
     print("Magnitude worker protocol checks passed")
+
+
+def check_packages(binary):
+    """Validate local file selection before asking Magnitude to interpret any weights."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        model = {"id": "test", "directory": root.as_uri()}
+
+        def failure():
+            requests = frame(1, "hello", contractVersion=1) + frame(2, "loadBytes", engine="magnitude", model=model)
+            data = subprocess.check_output([binary, "--serve-engine"], input=requests, timeout=15)
+            return list(responses(data))[1]["result"]["failure"]["_0"]["message"]["_0"]
+
+        # A minimal GGUF with a declared split and zero tensors.
+        def key(s):
+            return struct.pack("<Q", len(s)) + s.encode()
+
+        header = struct.pack("<4sIQQ", b"GGUF", 3, 0, 2)
+        header += key("split.no") + struct.pack("<IH", 2, 0)
+        header += key("split.count") + struct.pack("<IH", 2, 2)
+        one = root / "model-00001-of-00002.gguf"
+        two = root / "model-00002-of-00002.gguf"
+        one.write_bytes(header.ljust(128, bytes(1)))
+        assert "incomplete" in (reason := failure()), reason
+        two.symlink_to(one)
+        assert "symbolic links" in failure()
+        two.unlink()
+        two.write_bytes(header.ljust(128, bytes(1)))
+        draft = root / "DeepSeek-V4.1-Flash-1214-DSpark.gguf"
+        draft.touch()
+        assert "matching DeepSeek" in failure()
+        draft.unlink()
+        # A valid filename sequence still needs consistent split.no metadata.
+        assert "shard 2" in (reason := failure()).lower(), reason
+    print("Magnitude package checks passed")
 
 
 def check_sampling(binary, directory):
@@ -151,5 +186,6 @@ def check_sampling(binary, directory):
 
 if __name__ == "__main__":
     check(sys.argv[1])
+    check_packages(sys.argv[1])
     if len(sys.argv) > 2:
         check_sampling(sys.argv[1], sys.argv[2])

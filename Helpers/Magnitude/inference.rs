@@ -1,12 +1,15 @@
-//! Bind one local GGUF to a Magnitude numerical worker and its tokenizer.
+//! Bind a local GGUF package to a Magnitude numerical worker and its tokenizer.
 use magnitude_artifacts::gguf;
 use magnitude_engine::{
     census::AllocationCensus,
     composition::{
-        start_in_process, EngineConfiguration, ReadyEngine, ResolvedEngineConfiguration,
+        settle_load_measurements, start_in_process, EngineConfiguration, ReadyEngine,
+        ResolvedEngineConfiguration,
     },
     inputs::SpecialTokens,
-    options::{standard_service_limits, ModelPolicy, PackageOptions, ProjectorSelection},
+    options::{
+        standard_service_limits, ModelMethod, ModelPolicy, PackageOptions, ProjectorSelection,
+    },
     worker::{RequestEvent, RequestOptions},
 };
 use magnitude_executor::{
@@ -65,64 +68,141 @@ fn directory(url: &str) -> Result<PathBuf, String> {
 }
 
 impl Model {
-    fn weights(&self) -> Result<PathBuf, String> {
+    fn package(&self) -> Result<(PackageOptions, bool), String> {
         let root = directory(&self.directory)?;
-        let mut weights = None;
+        let mut targets = Vec::new();
+        let mut draft = None;
         for entry in fs::read_dir(root).map_err(message)? {
             let entry = entry.map_err(message)?;
             let path = entry.path();
+            let name = entry.file_name();
             if !path
                 .extension()
                 .is_some_and(|s| s.eq_ignore_ascii_case("gguf"))
-                || entry.file_name().as_encoded_bytes().starts_with(b".")
-                || !entry.file_type().map_err(message)?.is_file()
+                || name.as_encoded_bytes().starts_with(b".")
             {
                 continue;
             }
-            if weights.replace(path).is_some() {
-                return Err("expected one GGUF, found multiple files".into());
+            if !entry.file_type().map_err(message)?.is_file() {
+                return Err("expected one local GGUF set without symbolic links".into());
+            }
+            let name = name.to_str().ok_or("invalid GGUF filename")?;
+            if name.eq_ignore_ascii_case("DeepSeek-V4.1-Flash-1214-DSpark.gguf") {
+                if draft.replace(path).is_some() {
+                    return Err("multiple DSpark files".into());
+                }
+            } else {
+                targets.push(path);
             }
         }
-        weights.ok_or_else(|| "the directory needs one local GGUF file".into())
+        targets.sort();
+        let first = targets
+            .first()
+            .ok_or("the directory needs one local GGUF set")?;
+        let name = first
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("invalid GGUF filename")?;
+        if targets.len() > 1 && !name.contains("-00001-of-") {
+            return Err("multiple GGUF files without a first shard".into());
+        }
+        let header = gguf::inspect_header(first).map_err(message)?;
+        let expected =
+            gguf::resolve_shard_paths(std::slice::from_ref(first), &header).map_err(message)?;
+        if targets != expected {
+            return Err("incomplete or multiple GGUF sets".into());
+        }
+        let deepseek = header
+            .value("general.architecture")
+            .and_then(|v| v.string())
+            == Some("deepseek41");
+        if deepseek && header.value("magnitude.input_basis.kind").is_some() {
+            return Err("This Magnitude build cannot run rotated DeepSeek experts. Use the Unsloth 1214 UD-IQ2_XXS GGUF set.".into());
+        }
+        if let Some(path) = &draft {
+            if !deepseek || !name.starts_with("DeepSeek-V4.1-Flash-1214-") {
+                return Err("DSpark requires a matching DeepSeek V4.1 Flash 1214 target".into());
+            }
+            let header = gguf::inspect_header(path).map_err(message)?;
+            if gguf::resolve_shard_paths(std::slice::from_ref(path), &header)
+                .map_err(message)?
+                .len()
+                != 1
+            {
+                return Err("expected a single DSpark file".into());
+            }
+        }
+        Ok((
+            PackageOptions {
+                target_shards: targets,
+                projector: ProjectorSelection::Disabled,
+                draft,
+            },
+            deepseek,
+        ))
     }
 
     pub fn resolve(&self) -> Result<ResolvedEngineConfiguration, String> {
-        let path = self.weights()?;
-        // Refuse an incomplete split before the loader follows sibling paths.
-        let header = gguf::inspect_header(&path).map_err(message)?;
-        if gguf::resolve_shard_paths(std::slice::from_ref(&path), &header)
-            .map_err(message)?
-            .len()
-            != 1
-        {
-            return Err("split GGUF files are unsupported".into());
+        let (package, deepseek) = self.package()?;
+        let mut model = ModelPolicy::default();
+        if package.draft.is_some() {
+            model.method = ModelMethod::DSpark;
         }
-        drop(header);
+        // Only the DeepSeek path opts into measured placement and tuning.
+        let kernel_cache = if deepseek {
+            let base = std::env::var_os("PICO_MAGNITUDE_CACHE")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::home_dir().map(|p| p.join("Library/Caches/EngineRouter/Magnitude"))
+                })
+                .filter(|p| p.is_absolute())
+                .ok_or("missing Magnitude cache directory")?;
+            Some(base.join(env!("MAGNITUDE_REVISION")))
+        } else {
+            None
+        };
         EngineConfiguration {
-            package: PackageOptions::single(path, ProjectorSelection::Disabled, None),
-            model: ModelPolicy::default(),
+            package,
+            model,
             context_tokens: None,
             service: standard_service_limits(),
             path: ExecutionPath::Native,
             device: DeviceRequest::Automatic,
-            kernel_cache: None,
+            kernel_cache,
             release: ReleaseRate::of_machine(None),
         }
         .resolve()
         .map_err(message)
     }
 
+    fn planned(&self) -> Result<(ResolvedEngineConfiguration, u64), String> {
+        let mut resolved = self.resolve()?;
+        let manifest = &resolved.manifest;
+        if let Some(cache) = &manifest.kernel_cache {
+            fs::create_dir_all(cache).map_err(message)?;
+            settle_load_measurements(manifest).map_err(message)?;
+        }
+        let devices =
+            seismic::Devices::discover(&[manifest.store().to_path_buf()]).map_err(message)?;
+        let plan = manifest.preview(&devices).map_err(message)?;
+        if manifest.kernel_cache.is_some() {
+            eprintln!(
+                "Magnitude placement {:?}, startup {} bytes",
+                plan.form, plan.required_bytes
+            );
+            resolved.manifest = resolved.manifest.with_plan_form(plan.form);
+        }
+        Ok((resolved, plan.required_bytes))
+    }
+
     pub fn load_bytes(&self) -> Result<u64, String> {
-        let resolved = self.resolve()?;
-        let devices = seismic::Devices::discover(&[]).map_err(message)?;
-        let plan = resolved.manifest.preview(&devices).map_err(message)?;
-        Ok(plan.required_bytes)
+        self.planned().map(|(_, bytes)| bytes)
     }
 
     pub fn open(&self) -> Result<Loaded, String> {
-        let resolved = self.resolve()?;
-        // With no tuning cache Magnitude always uses its canonical kernels.
-        let worker = Command::new(std::env::current_exe().map_err(message)?);
+        let (resolved, _) = self.planned()?;
+        let mut worker = Command::new(std::env::current_exe().map_err(message)?);
+        worker.arg("--prepare-worker");
         let engine = start_in_process(resolved, worker, |_| {}).map_err(message)?;
         let peak = AtomicU64::new(active(&engine.ready_info().census));
         Ok(Loaded {
