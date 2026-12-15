@@ -37,6 +37,7 @@
           ],
         },
         { "path": "EngineRouterApp.swift", "target-membership": [ "EngineRouterApp/compile-sources" ] },
+        { "path": "AppIcon.icon", "target-membership": [ "EngineRouterApp/resources" ] },
         { "path": "Info.plist" },
         { "path": "EngineRouter.entitlements" },
         { "path": "Worker.entitlements" },
@@ -148,6 +149,7 @@
         },
       ],
       "build-settings": {
+        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "CODE_SIGN_ENTITLEMENTS": "App/EngineRouter.entitlements",
         "CODE_SIGN_STYLE": "Automatic",
         "COMBINE_HIDPI_IMAGES": "YES",
