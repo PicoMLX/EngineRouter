@@ -28,16 +28,29 @@ checks already published build numbers.
 
 ## Installation
 
-Run from a clean, dedicated, hidden EngineRouter worktree. Keep this worktree
-and its ignored `.build/Nightly` directory while the agent is installed.
+Install from a clean, dedicated EngineRouter worktree under
+`~/.codex/worktrees/`. Choose a persistent directory outside the worktree for
+the scheduler state. Omitting `--state` keeps the old `.build/Nightly` location
+and requires retaining that worktree.
+
 Use an isolated build account with Xcode, Metal tools and Apple Development
 signing for the Pico app group. The wrapper restricts Zig, Rust and worker checks. The vMLX build uses
 Xcode's SwiftPM manifest sandbox with a temporary home directory. Xcode
 and its tests still execute candidate code as the build user.
 Keep production signing credentials on a separate account.
 
-Set `STATE="$PWD/.build/Nightly"` and create it with mode 0700. Stage the
-following verified inputs before the first run.
+Create a private directory owned by the build user. For example, run
+these commands in the reviewed worktree.
+
+```sh
+STATE="$HOME/Library/Application Support/EngineRouter/Nightly"
+mkdir -p -m 700 "$STATE"
+SCRIPTS="$PWD/EngineApp/scripts/nightly"
+COMMIT=$(git rev-parse HEAD)
+```
+
+Stage the following verified inputs before the first run. Keep these files
+in the state directory so they survive removal of the source worktree.
 
 - `$STATE/baseline/{mlx-serve,tensorfold,magnitude,vmlx}` each contains the
   [corresponding staged files](../../README.md) for the reviewed source pins.
@@ -49,20 +62,51 @@ following verified inputs before the first run.
   Only a temporary test copy of the signed app includes these models.
 
 ```sh
-STATE="$PWD/.build/Nightly"
-SCRIPTS=EngineApp/scripts/nightly
-COMMIT=$(git rev-parse HEAD)
 python3 -B -m unittest discover -s "$SCRIPTS"
-python3 -B "$SCRIPTS/install.py" --prepare
-python3 -B "$SCRIPTS/nightly.py" --state "$STATE" --commit "$COMMIT" --check
-python3 -B "$SCRIPTS/nightly.py" --state "$STATE" --commit "$COMMIT" --bootstrap
-python3 -B "$SCRIPTS/install.py"
+python3 -B "$SCRIPTS/install.py" --state "$STATE" --prepare
+ENTRY="$STATE/runtime/$COMMIT/EngineApp/scripts/nightly/nightly.py"
+(cd "$STATE/source.git" && python3 -B "$ENTRY" --state "$STATE" --commit "$COMMIT" --check)
+(cd "$STATE/source.git" && python3 -B "$ENTRY" --state "$STATE" --commit "$COMMIT" --bootstrap)
+python3 -B "$SCRIPTS/install.py" --state "$STATE"
 ```
 
-The installer pins a local source snapshot to a specific reviewed commit.
-Reinstall after adopting reviewed code changes. Refresh matching native
-baseline files and bootstrap again if helper sources changed. Avoid pulling
-new code into the scheduler automatically.
+The installer copies reviewed Git objects into the private bare repository
+`$STATE/source.git` and stages the corresponding runtime. The LaunchAgent
+uses this repository as its working directory for source archives, comparisons
+and repair proposals. It has no remote or dependency on the installer's
+checkout. Reinstall from a clean worktree when adopting a new reviewed commit.
+Refresh matching native baseline files and bootstrap again if helper sources
+changed. Avoid pulling new code into the scheduler automatically.
+
+### Migrate an existing builder
+
+Use a fresh private destination and keep the existing installation intact until
+the new one has been verified. While the old job is idle, stage the tools,
+models and reviewed baseline as above. Copy the existing `counter.json`,
+`published.json` and `quarantine.json` when present, the relative `good` link
+and the corresponding `runs/<build>/` tree including its inputs, archive and
+`out/verified.json`. Preserve the layout and symlinks. Keep release credentials
+and signing configuration on the signing account. Do not copy the old
+LaunchAgent or a stale runtime.
+
+Set `OLD_STATE` to the absolute path of the old state directory. Use
+`--previous-state` only for this transition. Run these commands in the new
+reviewed worktree with `STATE`, `SCRIPTS` and `COMMIT` set as above. The
+TensorFold and Magnitude helper changes require a fresh baseline and
+`--bootstrap`. When migrating an unchanged build use `--check` instead to
+preserve the current build number.
+
+```sh
+python3 -B "$SCRIPTS/install.py" --state "$STATE" --previous-state "$OLD_STATE" --prepare
+ENTRY="$STATE/runtime/$COMMIT/EngineApp/scripts/nightly/nightly.py"
+(cd "$STATE/source.git" && python3 -B "$ENTRY" --state "$STATE" --commit "$COMMIT" --bootstrap)
+python3 -B "$SCRIPTS/install.py" --state "$STATE" --previous-state "$OLD_STATE"
+```
+
+The installer locks both locations, checks the prior agent identity and refuses
+a stale build ledger. If the old job advanced, refresh the copy before retrying.
+Check the installed service's working directory and a successful run before
+retiring any checkout. The installer leaves the old state on disk.
 
 ## Operation
 

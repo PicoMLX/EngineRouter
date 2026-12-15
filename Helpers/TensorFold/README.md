@@ -6,7 +6,7 @@ Use macOS 26 or later on Apple silicon with Xcode’s Metal compiler, [Zig 0.17.
 bash Helpers/TensorFold/build.sh /tmp/pico-tensorfold
 ```
 
-The dylib targets macOS 26 and Metal 4.0 because the embedded Nemotron kernels use Metal tensor operations. The script verifies both source archives by SHA-256. It builds [TensorFold v1.4.2](https://github.com/ashhart/TensorFold/tree/4781e2836f6fe6b01ac423480585fc4cad151317) with just the C bridge and its Zig build target from the [PicoMLX fork](https://github.com/PicoMLX/TensorFold/tree/8aef29b16b5f63054142d0e5ec322d61eb722f4b). It builds inside the output directory and stages `libPicoTensorFold.dylib` and `TensorFold-Licenses/` together. Pass the absolute dylib path as `TENSORFOLD_LIBRARY` when building the [companion](../../EngineApp/README.md). Keep these files out of the App Store product.
+The dylib targets macOS 26 and Metal 4.0 because the embedded Nemotron kernels use Metal tensor operations. The script verifies both source archives by SHA-256. It builds [TensorFold v1.4.3](https://github.com/ashhart/TensorFold/tree/d3229b7fd64c3769e53cc522c8f2124f96a31712) with just the C bridge and its Zig build target from the [PicoMLX fork](https://github.com/PicoMLX/TensorFold/tree/8aef29b16b5f63054142d0e5ec322d61eb722f4b). It builds inside the output directory and stages `libPicoTensorFold.dylib` and `TensorFold-Licenses/` together. Pass the absolute dylib path as `TENSORFOLD_LIBRARY` when building the [companion](../../EngineApp/README.md). Keep these files out of the App Store product.
 
 The fork's ABI 3 callbacks report which token stopped a reply, but the unmodified library always chooses its own stop tokens. The patch adds two optional exports without changing any existing signatures.
 

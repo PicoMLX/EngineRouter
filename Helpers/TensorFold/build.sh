@@ -4,9 +4,9 @@ set -euo pipefail
 [[ $# == 1 && ! -e "$1" ]] || { echo "Usage: $0 <new output directory>" >&2; exit 1; }
 [[ $(zig version) == 0.17.0 ]] || { echo "TensorFold requires Zig 0.17.0." >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
-tag=v1.4.2
-revision=4781e2836f6fe6b01ac423480585fc4cad151317
-archive_sha256=df009ae83e6dfba3ca92fc3441b112bc956edb6fcb1485a1937f6b356319a04a
+tag=v1.4.3
+revision=d3229b7fd64c3769e53cc522c8f2124f96a31712
+archive_sha256=322f2973f78ef4328af2d43de92b69762f82e49f16c872a1dd57fe8d1f99c0c8
 bridge=8aef29b16b5f63054142d0e5ec322d61eb722f4b
 bridge_sha256=a691e0290faa33695fcb5673c4c1146300bd9ebad30cb0f855d8f248012066b7
 mkdir -p "$1"
@@ -33,5 +33,7 @@ zig build pico-lib -Dpico-macos-sdk="$(xcrun --sdk macosx --show-sdk-path)" \
     -Dtarget=aarch64-macos.26.0.0 -Dcpu=apple_m1 -Dmetal-std=metal4.0 -j8
 mkdir "$output/TensorFold-Licenses"
 cp -R LICENSE NOTICE THIRD_PARTY_NOTICES.md LICENSES "$output/TensorFold-Licenses/"
-cp zig-out/native/lib/libPicoTensorFold.dylib "$output/"
+# Zig's Darwin debug map records absolute source and toolchain paths.
+# Remove only debugging symbols, preserving the C bridge's exported ABI.
+xcrun strip -S -o "$output/libPicoTensorFold.dylib" zig-out/native/lib/libPicoTensorFold.dylib
 printf 'TENSORFOLD_LIBRARY=%s/libPicoTensorFold.dylib\n' "$output"

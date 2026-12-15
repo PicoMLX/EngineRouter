@@ -18,18 +18,27 @@ ENGINES = {
 # binaries. An older set of workers can have a perfectly consistent record.
 RELEASE_SOURCES = {
     "mlx-serve": ("83e69b6f65749c5e677364985e0c1334648226ad", "v26.12.4"),
-    "tensorfold": ("4781e2836f6fe6b01ac423480585fc4cad151317", "v1.4.2"),
-    "magnitude": ("6b15ae63a1920891f444a830a8880ad31d86edf1", "0.3.30"),
+    "tensorfold": ("d3229b7fd64c3769e53cc522c8f2124f96a31712", "v1.4.3"),
+    "magnitude": ("f98450f4c057aab07078a04f0b3e90d8efe3e109", "0.3.31"),
     "vmlx": ("a996ba914e961ba552843905776cf118cfffbe6f", None),
 }
 # The vMLX worker has no release tag. Its SHA comes from this Osaurus release.
 OSAURUS_VERSION = "1.0.22"
-DEPENDENCIES = (
+# Non-code data is sealed by the app at its actual Resources path. The
+# loaders require these exact relative links beside their libraries.
+RESOURCE_LINKS = (
     "Frameworks/mlx.metallib",
+    "Helpers/mlx-swift_Cmlx.bundle",
+    "Helpers/mlx-swift_VMLXHub.bundle",
+)
+DEPENDENCIES = (
+    "Resources/mlx.metallib",
     "Helpers/libswiftCompatibilitySpan.dylib",
-    "Helpers/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib",
-    "Helpers/mlx-swift_VMLXHub.bundle/Contents/Resources/gpt2_tokenizer_config.json",
-    "Helpers/mlx-swift_VMLXHub.bundle/Contents/Resources/t5_tokenizer_config.json",
+    "Resources/mlx-swift_Cmlx.bundle/Contents/Info.plist",
+    "Resources/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib",
+    "Resources/mlx-swift_VMLXHub.bundle/Contents/Info.plist",
+    "Resources/mlx-swift_VMLXHub.bundle/Contents/Resources/gpt2_tokenizer_config.json",
+    "Resources/mlx-swift_VMLXHub.bundle/Contents/Resources/t5_tokenizer_config.json",
 )
 NOTICES = Path(__file__).with_name("release-notices.txt")
 
@@ -97,6 +106,12 @@ def check_bundle(app):
             with mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 if data.find(marker.encode()) < 0:
                     raise ValueError(f"Expected {revision} in {relative}")
+    for relative in RESOURCE_LINKS:
+        link = contents / relative
+        if not link.is_symlink() or os.readlink(link) != "../Resources/" + link.name:
+            raise ValueError(f"Invalid bundled resource link {relative}")
+        if link.suffix == ".bundle" and os.path.lexists(contents / "Resources" / link.name / "Contents/_CodeSignature"):
+            raise ValueError(f"Unexpected signature on resource bundle {relative}")
     for dependency in DEPENDENCIES:
         required(dependency)
     for notice in NOTICES.read_text().splitlines():

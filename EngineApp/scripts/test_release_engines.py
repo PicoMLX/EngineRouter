@@ -33,6 +33,9 @@ class ReleaseEngineTests(unittest.TestCase):
                 binary.chmod(0o755)
         for dependency in release.DEPENDENCIES:
             self.write(dependency)
+        for relative in release.RESOURCE_LINKS:
+            link = self.contents / relative
+            link.symlink_to("../Resources/" + link.name)
         for notice in release.NOTICES.read_text().splitlines():
             self.write("Resources/" + notice)
 
@@ -49,6 +52,33 @@ class ReleaseEngineTests(unittest.TestCase):
 
     def test_accepts_complete_four_engine_build(self):
         release.check_bundle(self.app)
+
+    def test_requires_exact_loader_links(self):
+        for relative in release.RESOURCE_LINKS:
+            link = self.contents / relative
+            link.unlink()
+            for target in (None, "../Resources/../Resources/" + link.name, str(self.contents / "Resources" / link.name)):
+                with self.subTest(relative=relative, target=target):
+                    if target:
+                        link.symlink_to(target)
+                    else:
+                        link.write_text("stale standalone signature")
+                    with self.assertRaisesRegex(ValueError, relative):
+                        release.check_bundle(self.app)
+                    link.unlink()
+            link.symlink_to("../Resources/" + link.name)
+
+    def test_rejects_linked_data_and_signed_resource_bundles(self):
+        metal = self.contents / "Resources/mlx.metallib"
+        metal.unlink()
+        metal.symlink_to("engines.json")
+        with self.assertRaisesRegex(ValueError, "Resources/mlx.metallib"):
+            release.check_bundle(self.app)
+        metal.unlink()
+        metal.write_text("fixture")
+        self.write("Resources/mlx-swift_Cmlx.bundle/Contents/_CodeSignature/CodeResources")
+        with self.assertRaisesRegex(ValueError, "Unexpected signature"):
+            release.check_bundle(self.app)
 
     def test_rejects_malformed_partial_duplicate_and_extra_records(self):
         for record in (None, {}, [None], [{"name": []}], [], self.record[:1],
@@ -103,9 +133,7 @@ class ReleaseEngineTests(unittest.TestCase):
             release.check_bundle(self.app)
 
     def test_rejects_missing_or_empty_dependencies_and_notices(self):
-        for path in ("Frameworks/mlx.metallib", "Helpers/libswiftCompatibilitySpan.dylib",
-                     "Helpers/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib",
-                     "Resources/MLXServe-Licenses/NOTICE", "Resources/Magnitude-LICENSE.txt",
+        for path in (*release.DEPENDENCIES, "Resources/MLXServe-Licenses/NOTICE", "Resources/Magnitude-LICENSE.txt",
                      "Resources/TensorFold-Licenses/THIRD_PARTY_NOTICES.md",
                      "Resources/VMLX-Licenses/Libraries/MLXCXGrammar/xgrammar/NOTICE"):
             with self.subTest(path=path):

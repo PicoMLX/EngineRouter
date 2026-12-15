@@ -1,79 +1,133 @@
-# Publishing an EngineRouter nightly
+# Publishing EngineRouter nightlies
 
-The normal Xcode target reads the stable appcast. Only the nightly archive
-points at the [nightly feed](https://github.com/PicoMLX/EngineRouter/releases/download/nightly-feed/appcast.xml).
-Installing a nightly from GitHub opts that installation into future nightlies.
-Reinstall a stable build to switch back. No stable feed changes, Git pushes or
-stable releases are made by the publisher.
+The nightly app checks the [signed nightly feed](https://github.com/PicoMLX/EngineRouter/releases/download/nightly-feed/appcast.xml).
+Downloading a nightly opts that installation into later nightlies. Reinstall a
+stable build to leave the channel. This publisher only creates prereleases.
+It never updates the stable appcast or promotes a build to stable.
 
-## Configure the release Mac
+## Signing Mac
 
-Leave publication disabled while evaluating the pipeline. Enable it on a
-trusted, dedicated signing account with reviewed release scripts. Keep
-Developer ID credentials and publishing access away from upstream builds,
-untrusted checkouts and automated repairs. Separate processes under one macOS
-user do not provide credential isolation. For an isolated signing account,
-transfer the verified archive and receipt to that account and run the
-publisher there. Confirm the receipt against the trusted validation output.
+Use an isolated signing account with a reviewed copy of these scripts. Keep
+release credentials out of the builder, upstream code, repairs and Git.
+The signing account needs Xcode signed into the app's team, permission to use
+its cloud-managed Developer ID Application certificate, and access to the
+Pico app group. The key stays with Apple. Xcode submits to Apple's notary
+service using the same account. Automatic signing needs no local certificate
+export, password in a script or notarytool profile.
 
-1. Install the team's **Developer ID Application** identity and matching
-   Developer ID provisioning profile for `com.starlingprotocol.enginerouter`
-   and `group.com.starlingprotocol.pico`. Find the certificate SHA-1 with
-   `security find-identity -v -p codesigning`.
-2. Store a notary profile in that user's Keychain with
-   `xcrun notarytool store-credentials EngineRouterNightly`. Install the
-   existing Sparkle signing key under `com.starlingprotocol.enginerouter` and
-   an independently verified copy of the pinned Sparkle tools. Confirm
-   noninteractive access for the signing user. Do not export keys into JSON.
-3. Configure `/opt/homebrew/bin/gh` for GitHub.com as the signing user with
-   release access to PicoMLX/EngineRouter. Nightly updates require a mutable
-   `nightly-feed` prerelease asset. Confirm the repository allows this. The
-   tested base commit must have landed on GitHub `main`. The release tag points
-   to that commit. Its `verified.json` asset records the exact engine pins
-   applied on top of it, including any last-known-good fallbacks.
-4. Create `publication.json` under the signing user's private state directory.
-   Use mode `0600` and absolute, trusted paths. This example is disabled.
+Install the existing EngineRouter Sparkle signing key in the signing user's
+login Keychain under `com.starlingprotocol.enginerouter`. Use the `generate_keys`
+and `sign_update` binaries from Sparkle 2.10.1's SwiftPM archive. The cloud
+publisher checks each binary against its pinned hash before accessing Keychain.
+Authorize `/opt/homebrew/bin/gh` for `PicoMLX/EngineRouter` with release access.
+The `nightly-feed` prerelease must allow replacing its appcast asset.
+
+Use a private directory owned by the signer. Keep the signed-in account
+logged in for its LaunchAgent and confirm noninteractive Keychain access.
+Stage only the publication scripts from a reviewed commit already on GitHub
+`main`. From the review checkout, run the following as the signing user.
+
+```sh
+umask 077
+STATE="$HOME/Library/Application Support/EngineRouter/Signing"
+COMMIT=$(git rev-parse HEAD)
+mkdir -p "$STATE/runtime/$COMMIT"
+git archive "$COMMIT" EngineApp/scripts | tar -xf - -C "$STATE/runtime/$COMMIT"
+SCRIPTS="$STATE/runtime/$COMMIT/EngineApp/scripts/nightly"
+```
+
+Create `$STATE/publication.json` with mode `0600` and an absolute, trusted
+path. Leave it disabled until ready to test with no LaunchAgent running.
 
 ```json
 {
   "enabled": false,
-  "signingIdentity": "REPLACE_WITH_CERTIFICATE_SHA1",
-  "provisioningProfile": "/path/to/installed/EngineRouter.provisionprofile",
-  "notaryProfile": "EngineRouterNightly",
-  "sparkleTools": "/path/to/trusted/Sparkle/bin"
+  "signingStyle": "automatic",
+  "sparkleTools": "/absolute/path/to/Sparkle/bin"
 }
 ```
 
-Set `enabled` to `true` only after verifying these prerequisites. Use
-`--check` to test the configuration without signing or uploading. For a
-manually transferred build, set `STATE` to the signing state directory and
-`OUT` to the run output containing `EngineRouter.xcarchive` and `verified.json`.
-Use the exact commit, version and build from that verification receipt.
+Set `enabled` to `true` and run the checks. The probe signs and verifies a
+throwaway Sparkle file. Neither check submits to Apple or writes to GitHub.
+Only an actual export can verify cloud signing access and notarization.
 
 ```sh
-python3 -B EngineApp/scripts/nightly/publish.py --state "$STATE" --commit "$COMMIT" --check
-python3 -B EngineApp/scripts/nightly/publish.py --state "$STATE" --out "$OUT" \
+python3 -B "$SCRIPTS/publish.py" --state "$STATE" --commit "$COMMIT" --check
+python3 -B "$SCRIPTS/publish.py" --state "$STATE" --commit "$COMMIT" --probe </dev/null
+```
+
+Manual signing remains available with `"signingStyle": "manual"` (the legacy
+default). Also provide `signingIdentity` (Developer ID Application certificate
+SHA-1), `provisioningProfile` (absolute path for the app and group), and
+`notaryProfile` (the name of a stored notarytool Keychain profile). Keep the
+private key and notary credentials in Keychain.
+
+## Unattended transfer between accounts
+
+1. Set up a private shared inbox. The builder owns it. Give only the signer
+   additional read and directory traversal access, with an inheritable ACL
+   for files and subdirectories. Verify as the signer that a newly created
+   receipt and nested executable are readable and the inbox is not writable.
+   Keep both accounts' state directories private. The builder remains trusted
+   to validate releases. The signer never executes candidate code.
+2. On the builder, write `{"path":"/absolute/path/to/inbox"}` to
+   `$BUILDER_STATE/signing-inbox.json`. Leave `publication.json` absent there.
+   The [builder](README.md) transfers only a complete, verified archive and
+   its public receipt. It reports `queued`. An unconfigured builder reports
+   `disabled`. For a migration, preserve each account's last published build
+   in `published.json` and transfer only subsequent builds.
+3. On the signer, set `INBOX` to its absolute path. Run the following once,
+   using the same reviewed commit as the builder. The signer checks every
+   ten minutes and processes new complete batches in build order.
+
+```sh
+LABEL=com.starlingprotocol.enginerouter.publisher
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+mkdir -p "$HOME/Library/LaunchAgents"
+python3 -B "$SCRIPTS/handoff.py" --state "$STATE" --inbox "$INBOX" \
+  --commit "$COMMIT" --plist > "$PLIST"
+plutil -lint "$PLIST"
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
+```
+
+Monitor `publisher.log`, `publisher.err`, and `publisher-error.txt` under the
+signing state. Drain pending batches before switching pinned commits. Stop
+the prior signer with `launchctl bootout "gui/$(id -u)/$LABEL"` while idle,
+then stage and install the new reviewed commit. A different commit or an
+unreadable batch stops the queue for inspection.
+
+For a manually transferred archive, point `OUT` at the verified directory
+containing `EngineRouter.xcarchive` and `verified.json`. Confirm the verification
+receipt against the trusted build logs before publishing.
+
+```sh
+python3 -B "$SCRIPTS/publish.py" --state "$STATE" --out "$OUT" \
   --commit "$COMMIT" --version "$VERSION" --build "$BUILD"
 ```
 
-The publisher verifies the model-free archive hash, app identity, embedded
-versions, notices and nightly feed. It exports the tested Xcode archive using
-manual Developer ID signing. It submits the ZIP to Apple, requires acceptance,
-staples the ticket, verifies Gatekeeper, then builds and signs a new ZIP and
-Sparkle feed. It never executes the candidate or rebuilds source code.
-A successful `--check` cannot validate the actual export or Apple review.
+The original in-process launch option still works by installing
+`publication.json` directly in the builder state instead of configuring an
+inbox. It shares account access with build and test code. Use separate
+accounts for credential isolation.
 
-## Recovery
+## Verification and recovery
 
-- A failed notary submission blocks publication. Inspect the returned submission
-  ID with `xcrun notarytool log ID --keychain-profile EngineRouterNightly`.
-- Inspect any interrupted upload in GitHub Releases before retrying. A duplicate
-  tag, draft or a higher released build stops the publisher. Run a single
-  publisher at a time.
-- The feed changes only after the public ZIP download matches the local ZIP.
-  Each `nightly-<version>-<build>` prerelease also carries its signed
-  `appcast.xml`. If replacing the mutable feed asset fails, verify the ZIP
-  against `archiveSHA256`, verify the feed and archive with Sparkle, then
-  restore the newest verified `appcast.xml` on the `nightly-feed` prerelease.
-  Keep the stable appcast unchanged. Stable promotion remains a separate,
-  reviewed [release procedure](../../README.md#publish-a-stable-app-update).
+- The publisher checks provenance, app hash, signatures, engine metadata,
+  resource links, privacy and feed before signing. It requires Apple's
+  acceptance, stapling and Gatekeeper validation. It extracts the ZIP and
+  checks the app again before signing the ZIP and appcast with Sparkle.
+- Cloud jobs persist under `publication-jobs/nightly-<version>-<build>`.
+  A retry polls the existing Apple submission and reuses verified assets.
+  Inspect `cloud/submit.log`, `cloud/finish.log` and the archive's
+  `Submissions/*/notarization-log.json` on failure. If Apple rejected the
+  app, fix and revalidate it. If an upload was interrupted, confirm it
+  never reached Apple before moving the cloud folder aside to submit again.
+- Every upload checks the public ZIP, manifest and signed appcast against
+  local hashes before updating the feed. Retrying an interrupted upload
+  requires the same commit, receipt, signatures and byte-identical public
+  assets. A conflicting tag, draft, newer build or unexpected release stops
+  the job. Reconcile a partial draft on GitHub before retrying.
+- Keep the job directory until the public feed is verified. To repair a
+  missing feed, use only the newest verified prerelease's signed appcast
+  after checking its ZIP against `archiveSHA256` in `verified.json`.
+  [Stable releases](../../README.md#publish-a-stable-app-update) remain separate.

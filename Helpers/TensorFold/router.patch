@@ -57,15 +57,15 @@
          gpa.free(tokens);
 --- a/zig/build/metal_targets.zig
 +++ b/zig/build/metal_targets.zig
-@@ -94,2 +94,8 @@
-     const metal = mods.metal;
+@@ -95,2 +95,8 @@
+     const kernels_mod = embedded(b, if (shaders) lib else no_shaders, "tensorfold.metallib");
 +    // Like distMetalServer, explicit deployment targets need SDK search paths.
 +    if (b.option([]const u8, "pico-macos-sdk", "macOS SDK for the companion build")) |sdk| {
 +        metal.addSystemFrameworkPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "System/Library/Frameworks" })));
 +        metal.addLibraryPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "usr/lib" })));
 +        metal.addSystemIncludePath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "usr/include" })));
 +    }
-     const kernels_mod = embedded(b, if (shaders) lib else no_shaders, "tensorfold.metallib");
+     counters_build.targets(b, target, optimize, metal, mods.sources, test_step);
 @@ -356,2 +362,3 @@
      const native_server = metal_server.nativeServer(b, target, optimize, metal, engine, mods.living, api, engines, build_options, test_step, no_compiler);
 +    @import("pico_lib.zig").add(b, target, api, engines, no_compiler);

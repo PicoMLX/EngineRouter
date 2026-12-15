@@ -24,7 +24,9 @@ jobs:
           xcodebuild -version
           swift --version
       - name: Test offline nightly update and distribution policy
-        run: python3 -B -m unittest discover -s EngineApp/scripts/nightly
+        run: |
+          python3 -B -m unittest discover -s EngineApp/scripts/nightly
+          python3 -B EngineApp/scripts/test_release_engines.py
       - name: Test router contracts and native adapters without model downloads
         run: |
           xcodebuild test -scheme EngineRouter-Package -destination 'platform=macOS' \
