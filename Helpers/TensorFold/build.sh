@@ -33,5 +33,7 @@ zig build pico-lib -Dpico-macos-sdk="$(xcrun --sdk macosx --show-sdk-path)" \
     -Dtarget=aarch64-macos.26.0.0 -Dcpu=apple_m1 -Dmetal-std=metal4.0 -j8
 mkdir "$output/TensorFold-Licenses"
 cp -R LICENSE NOTICE THIRD_PARTY_NOTICES.md LICENSES "$output/TensorFold-Licenses/"
-cp zig-out/native/lib/libPicoTensorFold.dylib "$output/"
+# Zig's Darwin debug map records absolute source and toolchain paths.
+# Remove only debugging symbols, preserving the C bridge's exported ABI.
+xcrun strip -S -o "$output/libPicoTensorFold.dylib" zig-out/native/lib/libPicoTensorFold.dylib
 printf 'TENSORFOLD_LIBRARY=%s/libPicoTensorFold.dylib\n' "$output"
