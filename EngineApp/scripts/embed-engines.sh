@@ -22,13 +22,18 @@ embed_signed() {
     mv -f "$staged" "$destination"
 }
 
+# Seal non-code assets in the app's resource envelope. Standalone
+# signatures on a .metallib live in xattrs and do not survive transport.
+rm -f "$resources/mlx.metallib" "$frameworks/mlx.metallib"
 rm -rf "$resources/MLXServe-Licenses"
 if [ -n "${MLX_SERVE_LIBRARY:-}" ]; then
-    embed_signed "$MLX_SERVE_LIBRARY" "$frameworks/libPicoMlxServe.dylib"
-    embed_signed "$(dirname "$MLX_SERVE_LIBRARY")/mlx.metallib" "$frameworks/mlx.metallib"
+    embed_signed "$MLX_SERVE_LIBRARY" "$frameworks/libPicoMlxServe.dylib" --options runtime
+    cat "$(dirname "$MLX_SERVE_LIBRARY")/mlx.metallib" > "$resources/mlx.metallib"
+    chmod 644 "$resources/mlx.metallib"
+    ln -s ../Resources/mlx.metallib "$frameworks/mlx.metallib"
     cp -R "$(dirname "$MLX_SERVE_LIBRARY")/MLXServe-Licenses" "$resources/"
 else
-    rm -f "$frameworks/libPicoMlxServe.dylib" "$frameworks/mlx.metallib"
+    rm -f "$frameworks/libPicoMlxServe.dylib"
 fi
 
 rm -rf "$resources/LocalCode-Licenses"
@@ -41,7 +46,7 @@ fi
 
 rm -rf "$resources/TensorFold-Licenses"
 if [ -n "${TENSORFOLD_LIBRARY:-}" ]; then
-    embed_signed "$TENSORFOLD_LIBRARY" "$frameworks/libPicoTensorFold.dylib"
+    embed_signed "$TENSORFOLD_LIBRARY" "$frameworks/libPicoTensorFold.dylib" --options runtime
     cp -R "$(dirname "$TENSORFOLD_LIBRARY")/TensorFold-Licenses" "$resources/"
 else
     rm -f "$frameworks/libPicoTensorFold.dylib"
@@ -57,15 +62,20 @@ else
     rm -f "$helpers/enginerouter-magnitude" "$resources/Magnitude-LICENSE.txt"
 fi
 
+rm -rf "$resources/mlx-swift_Cmlx.bundle" "$resources/mlx-swift_VMLXHub.bundle"
 rm -rf "$resources/VMLX-Licenses" "$helpers/mlx-swift_Cmlx.bundle" "$helpers/mlx-swift_VMLXHub.bundle"
 if [ -n "${VMLX_HELPER:-}" ]; then
     mkdir -p "$helpers"
     embed_signed "$VMLX_HELPER" "$helpers/enginerouter-vmlx-helper" --options runtime
     # Xcode prunes runtimes from Frameworks when only a helper uses them.
-    embed_signed "$(dirname "$VMLX_HELPER")/libswiftCompatibilitySpan.dylib" "$helpers/libswiftCompatibilitySpan.dylib"
+    embed_signed "$(dirname "$VMLX_HELPER")/libswiftCompatibilitySpan.dylib" "$helpers/libswiftCompatibilitySpan.dylib" --options runtime
     for bundle in mlx-swift_Cmlx.bundle mlx-swift_VMLXHub.bundle; do
-        cp -R "$(dirname "$VMLX_HELPER")/$bundle" "$helpers/"
-        codesign --force --sign "$identity" "$helpers/$bundle"
+        cp -RX "$(dirname "$VMLX_HELPER")/$bundle" "$resources/"
+        if [ -e "$resources/$bundle/Contents/_CodeSignature" ]; then
+            echo "Expected an unsigned Swift resource bundle: $bundle" >&2
+            exit 1
+        fi
+        ln -s "../Resources/$bundle" "$helpers/$bundle"
     done
     cp -R "$(dirname "$VMLX_HELPER")/VMLX-Licenses" "$resources/"
 else

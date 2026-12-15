@@ -140,26 +140,123 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(enclosure.get("length"), "6")
         self.assertEqual(run.call_args.args[-2:], ("--verify", path))
 
+    @patch.object(p, "run", return_value=b"")
+    def test_privacy_and_metadata(self, run):
+        helper = self.app / "helper"
+        for data in (b"/Users/example/file", b"Apple Development: Test", b"-----BEGIN PRIVATE KEY-----"):
+            helper.write_bytes(data)
+            with self.assertRaises(ValueError):
+                p.check_privacy(self.app, True)
+        helper.write_bytes(b"-----BEGIN EC PRIVATE KEY-----")
+        with self.assertRaisesRegex(ValueError, "Private key"):
+            p.check_privacy(self.app, False)
+        helper.write_bytes(b"normal")
+        run.return_value = b"helper: com.apple.cs.CodeSignature\n"
+        with self.assertRaisesRegex(ValueError, "metadata"):
+            p.check_privacy(self.app, False)
+
     @patch.object(p, "run")
-    def test_only_prereleases_and_verify_before_feed_update(self, run):
+    def test_cloud_configuration_checks_tools_without_manual_credentials(self, run):
+        path = self.out / "publication.json"
+        path.write_text(json.dumps(dict(enabled=True, signingStyle="automatic", sparkleTools=str(self.out))))
+        path.chmod(0o600)
+        for name in p.SPARKLE_TOOLS:
+            (self.out / name).touch(mode=0o700)
+        with self.assertRaisesRegex(ValueError, "Sparkle executable"):
+            p.configuration(self.out)
+        run.assert_not_called()
+        run.return_value = p.KEY.encode()
+        with patch.object(p, "file_hash", side_effect=lambda f: p.SPARKLE_TOOLS[f.name]):
+            _, options = p.configuration(self.out)
+        self.assertIsNone(options)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[-1], "-p")
+
+    @patch.object(p, "run", return_value=b"signature")
+    def test_reuse_only_a_matching_staged_release(self, run):
+        ready = self.out / "release"
+        ready.mkdir()
+        asset = ready / self.asset.name
+        asset.write_bytes(b"staged")
+        manifest = dict(**self.record, archiveSHA256=p.file_hash(asset))
+        (ready / "verified.json").write_text(json.dumps(manifest))
+        p.make_feed(self.out, self.tag, asset, "15.0", self.record)
+        args = (self.out, self.archive, self.record, self.tag, {"sparkleTools": str(self.out)}, None)
+        with patch("cloud_sign.export") as export:
+            self.assertEqual(p.prepare(*args)[0], asset)
+            asset.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "Staged release"):
+                p.prepare(*args)
+            export.assert_not_called()
+
+    @patch.object(p, "remote", return_value=False)
+    @patch.object(p, "api", return_value="a" * 40)
+    @patch.object(p, "run")
+    def test_only_prereleases_and_verify_before_feed_update(self, run, api, remote):
+        (self.out / "verified.json").write_bytes(b"receipt")
+
         def download(*args):
             if args[0] == "curl":
-                source = self.feed if args[-1] == p.FEED_URL else self.asset
+                source = self.out / args[-1].split("/")[-1]
                 args[-2].write_bytes(source.read_bytes())
 
         run.side_effect = download
-        p.upload(self.tag, self.asset, self.feed, self.record, False)
-        self.assertEqual(run.call_count, 4)
-        for call in run.call_args_list[::2]:
-            self.assertIn("--prerelease", call.args)
-            self.assertIn("--latest=false", call.args)
-            self.assertIn(self.record["commit"], call.args)
+        p.upload(self.tag, self.asset, self.feed, self.record)
+        creates = [c.args for c in run.call_args_list if c.args[0] == p.GH]
+        self.assertEqual([c[3] for c in creates], [self.tag, p.FEED_TAG])
+        for cmd in creates:
+            self.assertIn("--prerelease", cmd)
+            self.assertIn("--latest=false", cmd)
+            self.assertIn(self.record["commit"], cmd)
         run.reset_mock()
-        run.side_effect = lambda *args: args[-2].touch() if args[0] == "curl" else None
-        (self.out / "download.zip").write_bytes(b"corrupt")
+        remote.return_value = True
+        p.upload(self.tag, self.asset, self.feed, self.record, resume=True)
+        writes = [c.args for c in run.call_args_list if c.args[0] == p.GH]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0][2:4], ("upload", p.FEED_TAG))
+        run.reset_mock()
+        run.side_effect = lambda *args: args[-2].write_bytes(b"bad") if args[0] == "curl" else None
         with self.assertRaisesRegex(ValueError, "integrity"):
-            p.upload(self.tag, self.asset, self.feed, self.record, True)
-        self.assertEqual(run.call_count, 2)
+            p.upload(self.tag, self.asset, self.feed, self.record, resume=True)
+        self.assertFalse(any(c.args[0] == p.GH for c in run.call_args_list))
+        api.return_value = "f" * 40
+        with self.assertRaisesRegex(ValueError, "different commit"):
+            p.upload(self.tag, self.asset, self.feed, self.record, resume=True)
+
+    def test_zip_metadata_is_inspected_before_signing(self):
+        import zipfile
+        with zipfile.ZipFile(self.asset, "w") as archive:
+            archive.writestr("__MACOSX/EngineRouter.app/._Info.plist", b"path=/Users/example/file")
+        with self.assertRaisesRegex(ValueError, "Private metadata"):
+            p.check_zip(self.asset)
+
+    def test_isolated_handoff(self):
+        import handoff
+        (self.out / "verified.json").write_text(json.dumps(self.record))
+        inbox = self.out / "inbox"
+        inbox.mkdir()
+        with patch.object(p, "validate_app"):
+            handoff.enqueue(inbox, self.out, self.record)
+            handoff.enqueue(inbox, self.out, self.record)
+        self.assertEqual(sorted(f.name for f in (inbox / "43").iterdir()),
+                         ["EngineRouter.xcarchive", "verified.json"])
+        state = self.out / "private"
+        state.mkdir(mode=0o700)
+        with self.assertRaisesRegex(ValueError, "separate signing account"):
+            handoff.consume(state, inbox, self.record["commit"])
+        with patch.object(handoff, "check_accounts"), patch.object(p, "configuration", return_value=({}, None)), \
+                patch.object(p, "publish") as publish:
+            with self.assertRaisesRegex(ValueError, "receipt"):
+                handoff.consume(state, inbox, "e" * 40)
+            publish.side_effect = ValueError("interrupted")
+            with self.assertRaisesRegex(ValueError, "interrupted"):
+                handoff.consume(state, inbox, self.record["commit"])
+            self.assertFalse((state / "published.json").exists())
+            publish.side_effect = None
+            handoff.consume(state, inbox, self.record["commit"])
+            handoff.consume(state, inbox, self.record["commit"])
+            self.assertEqual(publish.call_count, 2)
+            self.assertEqual(json.loads((state / "published.json").read_bytes()), 43)
 
 
 if __name__ == "__main__":

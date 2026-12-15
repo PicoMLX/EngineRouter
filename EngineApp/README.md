@@ -67,8 +67,8 @@ listed companion inputs out of Pico Server.
 | [vMLX](../Helpers/VMLX/) | `VMLX_HELPER` | `enginerouter-vmlx-helper` with both SwiftPM resource bundles, `libswiftCompatibilitySpan.dylib` and `VMLX-Licenses/` |
 | [Local Code](../Helpers/LocalCode/README.md) | `LOCAL_CODE_LIBRARY` | `PicoLocalCodeNative.dylib` with `LocalCode-Licenses/` |
 
-The standard companion builds mlx-serve 26.12.4, TensorFold 1.4.2,
-Magnitude 0.3.30 and the untagged vmlx-swift revision used by Osaurus
+The standard companion builds mlx-serve 26.12.4, TensorFold 1.4.3,
+Magnitude 0.3.31 and the untagged vmlx-swift revision used by Osaurus
 1.0.22. The helper scripts stage the matching notices and resources.
 Use Zig 0.17.1 for mlx-serve and 0.17.0 for TensorFold. Set
 `ZIG_0171_BIN` and `ZIG_0170_BIN` to the respective directories containing

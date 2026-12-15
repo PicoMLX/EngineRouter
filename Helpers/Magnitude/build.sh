@@ -7,9 +7,9 @@ if [[ $# != 1 || "$1" != /* || "$1" == / ]]; then
 fi
 here="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$1"
-out="$(cd "$1" && pwd)"
-export MAGNITUDE_REVISION=6b15ae63a1920891f444a830a8880ad31d86edf1
-sha256=c45025dc7272f8238484426bbb030affe1be9752f9b48182e4a705886e62eddb
+out="$(cd "$1" && pwd -P)"
+export MAGNITUDE_REVISION=f98450f4c057aab07078a04f0b3e90d8efe3e109
+sha256=8ad91cfcfa2bf9d79b65cb06bea80532b39f509b934bc5b966f003a7a5d5f1f1
 archive="$out/magnitude-$MAGNITUDE_REVISION.tar.gz"
 if [[ ! -f "$archive" ]]; then
     curl -fsSL --retry 2 "https://codeload.github.com/magnitudedev/magnitude/tar.gz/$MAGNITUDE_REVISION" -o "$archive.part"
@@ -39,8 +39,29 @@ for file in main.rs inference.rs; do
 done
 export CARGO_TARGET_DIR="$out/build"
 export CARGO_HOME="$out/cargo"
+# Rust panic locations, generated kernels and C++ templates can embed the
+# build directory. Strip the Darwin linker debug map as it also names the
+# installed Rust toolchain. Preserve flags supplied by the caller.
+rustflags="${RUSTFLAGS:-}"
+rustflags="${CARGO_ENCODED_RUSTFLAGS-${rustflags// /$'\x1f'}}"
+export CARGO_ENCODED_RUSTFLAGS="${rustflags:+$rustflags$'\x1f'}--remap-path-prefix=$out=/build"
+export CARGO_PROFILE_RELEASE_STRIP=debuginfo
+export CC_SHELL_ESCAPED_FLAGS=1
+printf -v prefix_map '%q' "-ffile-prefix-map=$out=/build"
+export CFLAGS="${CFLAGS:+$CFLAGS }$prefix_map"
+export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$prefix_map"
 cargo build --locked --release -p magnitude-engine --bin enginerouter-magnitude
-install -m 755 "$CARGO_TARGET_DIR/release/enginerouter-magnitude" "$out/enginerouter-magnitude"
+worker="$CARGO_TARGET_DIR/release/enginerouter-magnitude"
+python3 -B - "$worker" "$out" <<'PYTHON'
+import mmap
+import os
+import sys
+
+with open(sys.argv[1], "rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+    if data.find(b"/Users/") >= 0 or data.find(os.fsencode(sys.argv[2])) >= 0:
+        sys.exit("Magnitude contains a local source path. Do not distribute this worker.")
+PYTHON
+install -m 755 "$worker" "$out/enginerouter-magnitude"
 {
     printf 'Magnitude %s\n\n' "$MAGNITUDE_REVISION"
     cat "$source_dir/LICENSE"

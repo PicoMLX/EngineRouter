@@ -42,8 +42,8 @@ class Nightlies(unittest.TestCase):
     def test_filter_historic_and_unrelated_releases(self):
         for name, expected, older in [
             ("mlx-serve", "v26.12.4", "v2026.4.11"),
-            ("tensorfold", "v1.4.2", "app-v2.0.0"),
-            ("magnitude", "@magnitudedev/cli@0.3.30", "@magnitudedev/core@1.0.0"),
+            ("tensorfold", "v1.4.3", "app-v2.0.0"),
+            ("magnitude", "@magnitudedev/cli@0.3.31", "@magnitudedev/core@1.0.0"),
             ("vmlx", "1.0.22", "nightly"),
         ]:
             entries = [dict(draft=False, prerelease=False, tag_name=x)
@@ -80,6 +80,9 @@ class Nightlies(unittest.TestCase):
                        "No space left on device", "code signing failed", "connection reset"]:
             log.write_text(f"Running native\nerror: {reason}")
             self.assertIsNone(job.fingerprint(log))
+        for count in ("1 out of 2 hunks", "1 out of 1 hunk"):
+            log.write_text(f"Running native\n{count} failed--saving rejects to 'metal_targets.zig.rej'")
+            self.assertTrue(job.fingerprint(log))
         log.write_text("Running adapter\nSegmentation fault")
         self.assertTrue(job.fingerprint(log))
         log.write_text("Running native\nerror: abc")
@@ -125,6 +128,36 @@ class Nightlies(unittest.TestCase):
             self.repairs = repairs
             job.pipeline(self.state, COMMIT, self.status)
             return repairs.call_count
+
+    def test_publish_pending_retries_without_rebuilding_or_allocating(self):
+        self.candidate("tensorfold")
+        self.pipeline()
+        self.calls.clear()
+        (self.state / "publication.json").write_text("{}")
+        with patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, ["publish"])):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.pipeline()
+        self.assertFalse((self.state / "published.json").exists())
+        with patch.object(subprocess, "run") as run:
+            self.pipeline()
+            self.pipeline()
+        self.assertEqual(run.call_count, 1)
+        self.assertIn("--out", run.call_args.args[0])
+        self.assertEqual(job.read(self.state / "published.json"), 6)
+        self.assertEqual(job.read(self.state / "counter.json"), 6)
+        self.assertFalse(self.calls)
+
+    def test_builder_only_queues_with_isolation_enabled(self):
+        self.candidate("tensorfold")
+        job.write(self.state / "signing-inbox.json", {"path": str(self.state / "inbox")})
+        with patch("handoff.enqueue") as enqueue:
+            self.pipeline()
+            self.assertEqual(self.status["publication"], "queued")
+            enqueue.assert_called_once()
+            self.assertFalse((self.state / "published.json").exists())
+            (self.state / "publication.json").touch()
+            with self.assertRaisesRegex(ValueError, "either"):
+                self.pipeline()
 
     def test_current_no_build(self):
         self.assertEqual(self.pipeline(), 0)

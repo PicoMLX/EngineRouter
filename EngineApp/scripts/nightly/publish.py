@@ -2,7 +2,9 @@
 
 import argparse
 import datetime
+import fcntl
 import hashlib
+import mmap
 import json
 import os
 from pathlib import Path
@@ -42,7 +44,8 @@ def run(*args):
     # Do not inherit environment overrides from build tools.
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin",
            "HOME": str(Path.home()), "GH_PROMPT_DISABLED": "1"}
-    return subprocess.check_output(args, cwd="/", env=env, stdin=subprocess.DEVNULL)
+    timeout = 3600 if args[:2] == ("xcrun", "notarytool") else 600
+    return subprocess.check_output(args, cwd="/", env=env, stdin=subprocess.DEVNULL, timeout=timeout)
 
 
 def api(path, *flags):
@@ -78,6 +81,63 @@ def app_hash(app):
     return digest.hexdigest()
 
 
+# Pin the executables from the reviewed Sparkle 2.10.1 SPM distribution.
+SPARKLE_TOOLS = {
+    "generate_keys": "c37679f98d9121981cf7b2d18592fdc8b44931bffa604acf10c9e11791b6222e",
+    "sign_update": "43c249771bafc3aa581228abae00731a012d324691b8292860896635050be76b",
+}
+ARCHIVE_APP = "Products/Applications/EngineRouter.app"
+
+
+def check_privacy(app, exported):
+    """Reject machine-specific payloads before submission, including nested helpers."""
+    # A signature in extended attributes disappears in a normal ZIP round trip.
+    require(b": com.apple.cs." not in run("/usr/bin/xattr", "-r", app),
+            "Code signature relies on filesystem metadata")
+    for path in app.rglob("*"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        relative = path.relative_to(app)
+        require(path.suffix.lower() not in {".p12", ".pfx", ".pem", ".p8", ".key", ".keychain",
+                                            ".keychain-db", ".mobileprovision"} and path.name != ".env",
+                f"Unexpected sensitive file in {relative}")
+        if path.stat().st_size == 0:
+            continue
+        with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            require(data.find(b"/Users/") < 0 and data.find(os.fsencode(Path.home())) < 0,
+                    f"Home path found in {relative}")
+            require(not re.search(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----", data),
+                    f"Private key in {relative}")
+            if exported:
+                require(data.find(b"Apple Development:") < 0, f"Development signature in {relative}")
+
+
+def check_zip(asset):
+    """Check ditto's AppleDouble records, which are invisible after extraction."""
+    import zipfile
+    with zipfile.ZipFile(asset) as archive:
+        for entry in archive.infolist():
+            path = Path(entry.filename)
+            require(not path.is_absolute() and ".." not in path.parts and path.name != ".DS_Store"
+                    and entry.filename.startswith(("EngineRouter.app/", "__MACOSX/")), "Unexpected ZIP entry")
+            if entry.filename.startswith("__MACOSX/") and not entry.is_dir():
+                metadata = archive.read(entry)
+                require(b"/Users/" not in metadata and os.fsencode(Path.home()) not in metadata,
+                        "Private metadata in ZIP")
+
+
+def cloud_configuration(config):
+    tools = Path(config["sparkleTools"])
+    require(tools.is_absolute(), "Expected absolute Sparkle tools path")
+    for name, sha256 in SPARKLE_TOOLS.items():
+        path = tools / name
+        require(path.is_file() and not path.is_symlink() and os.access(path, os.X_OK)
+                and file_hash(path) == sha256, f"Unexpected Sparkle executable {name}")
+    require(run(tools / "generate_keys", "--account", BUNDLE, "-p").decode().strip() == KEY,
+            "Sparkle Keychain signing key mismatch")
+    return config, None
+
+
 def configuration(state):
     path = state / "publication.json"
     require(path.is_file() and not path.is_symlink(),
@@ -87,6 +147,10 @@ def configuration(state):
             "publication.json must belong to the signing user and have mode 0600")
     config = json.loads(path.read_bytes())
     require(config.get("enabled") is True, "Publication disabled in publication.json")
+    method = config.get("signingStyle", "manual")
+    if method == "automatic":
+        return cloud_configuration(config)
+    require(method == "manual", "Unsupported signing style")
     identity = config["signingIdentity"].upper()
     require(re.fullmatch(r"[0-9A-F]{40}", identity), "Expected a signing certificate SHA-1")
     identities = run("security", "find-identity", "-v", "-p", "codesigning").decode()
@@ -114,7 +178,7 @@ def configuration(state):
                     "stripSwiftSymbols": False}
 
 
-def remote(commit, build):
+def remote(commit, build, resume=None):
     require(api("", "--jq", ".permissions.push") == "true", "GitHub release access unavailable")
     if commit:
         require(re.fullmatch(SHA, commit), "Expected full EngineRouter commit")
@@ -132,6 +196,9 @@ def remote(commit, build):
                     "nightly-feed must be a mutable published prerelease")
             existing_feed = True
         number = re.fullmatch(rf"(?:app|nightly)-{VERSION}-(\d+)", name)
+        if name == resume:
+            require(release["prerelease"] and not release["draft"], "Expected a published prerelease")
+            continue
         if build and number:
             require(build > int(number[1]), f"Build already released or superseded by {name}")
     return existing_feed
@@ -139,7 +206,7 @@ def remote(commit, build):
 
 def receipt(out, commit, version, build):
     record = json.loads((out / "verified.json").read_bytes())
-    require(re.fullmatch(SHA, commit) and re.fullmatch(VERSION, version) and build > 0,
+    require(re.fullmatch(SHA, commit) and re.fullmatch(VERSION, version) and type(build) is int and build > 0,
             "Invalid commit, version or build")
     require((record["commit"], record["version"], record["build"]) == (commit, version, build),
             "Candidate does not match verification receipt")
@@ -161,7 +228,7 @@ def receipt(out, commit, version, build):
 
 
 def validate_app(app, record, exported=False):
-    run("codesign", "--verify", "--strict", "--deep", app)
+    run("codesign", "--verify", "--all-architectures", "--strict", "--deep", app)
     if exported:
         # Modern SDKs may store only DER entitlements. Let Security.framework
         # evaluate these constraints instead of attempting to parse a legacy blob.
@@ -174,6 +241,7 @@ def validate_app(app, record, exported=False):
     digest = app_hash(app)
     if not exported:
         require(record["appHash"] == digest, "Archive changed after testing")
+    check_privacy(app, exported)
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     for key, expected in {"CFBundleIdentifier": BUNDLE, "CFBundleVersion": str(record["build"]),
                           "CFBundleShortVersionString": record["version"],
@@ -239,66 +307,152 @@ def make_feed(tools, tag, asset, minimum, record):
     return path
 
 
-def upload(tag, asset, feed, record, existing_feed):
+def verify_feed(tools, tag, asset, record):
+    feed = asset.with_name("appcast.xml")
+    sign = (tools / "sign_update", "--account", BUNDLE, "--verify")
+    run(*sign, feed)
+    items = ET.parse(feed).findall("channel/item")
+    require(len(items) == 1 and items[0].findtext(f"{{{SPARKLE}}}version") == str(record["build"])
+            and items[0].findtext(f"{{{SPARKLE}}}shortVersionString") == record["version"],
+            "Wrong build in Sparkle feed")
+    link, = items[0].findall("enclosure")
+    require(link.get("url") == f"{BASE}/{tag}/{asset.name}" and link.get("length") == str(asset.stat().st_size),
+            "Wrong Sparkle enclosure")
+    run(*sign, asset, link.attrib[f"{{{SPARKLE}}}edSignature"])
+    return feed
+
+
+def prepare(job, archive, record, tag, config, options):
+    import cloud_sign
+
+    tools = Path(config["sparkleTools"])
+    ready = job / "release"
+    archive_name = f"EngineRouter-{tag}.zip"
+    if not ready.exists():
+        with tempfile.TemporaryDirectory(dir=job) as tmp:
+            stage = Path(tmp)
+            if options is None:
+                app, minimum = cloud_sign.export(job, archive, record)
+            else:
+                app, minimum = export(stage, archive, record, options, config["notaryProfile"])
+            folder = stage / "release"
+            folder.mkdir()
+            asset = folder / archive_name
+            run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, asset)
+            check_zip(asset)
+            run("ditto", "-x", "-k", asset, stage / "unpacked")
+            extracted = stage / "unpacked/EngineRouter.app"
+            require(app_hash(extracted) == app_hash(app), "Distribution ZIP changed the signed app")
+            cloud_sign.verify(extracted, record)
+            make_feed(tools, tag, asset, minimum, record)
+            (folder / "verified.json").write_text(
+                json.dumps({**record, "archiveSHA256": file_hash(asset)}, indent=2) + "\n")
+            folder.rename(ready)
+    asset = ready / archive_name
+    require(json.loads((ready / "verified.json").read_bytes()) == {**record, "archiveSHA256": file_hash(asset)},
+            "Staged release does not match the verified build")
+    return asset, verify_feed(tools, tag, asset, record)
+
+
+def check_download(url, expected):
+    with tempfile.TemporaryDirectory(dir=expected.parent) as tmp:
+        downloaded = Path(tmp) / expected.name
+        run("curl", "-q", "--proto", "=https", "--proto-redir", "=https", "-fsSL", "--retry", "3",
+            "--output", downloaded, url)
+        require(file_hash(downloaded) == file_hash(expected), f"Public {expected.name} failed integrity check")
+
+
+def upload(tag, asset, feed, record, resume=False):
     manifest = asset.with_name("verified.json")
-    manifest.write_text(json.dumps({**record, "archiveSHA256": file_hash(asset)}, indent=2) + "\n")
     flags = ("--repo", REPO, "--target", record["commit"], "--prerelease", "--latest=false")
-    notes = "\n".join(f"- {name} {pin['version']} ({pin['revision'][:12]})"
-                      for name, pin in sorted(record["pins"].items()))
-    run(GH, "release", "create", tag, asset, manifest, feed, *flags, "--title", f"EngineRouter {tag}",
-        "--notes", "Opt-in nightly. vMLX versions refer to the Osaurus release.\n\n" + notes)
-    # Ensure Sparkle can fetch this exact signed ZIP without GitHub credentials.
-    downloaded = asset.with_name("download.zip")
-    run("curl", "-q", "--proto", "=https", "-fsSL", "--retry", "3",
-        "--output", downloaded, f"{BASE}/{tag}/{asset.name}")
-    require(file_hash(downloaded) == file_hash(asset), "Public download failed integrity check")
+    if not resume:
+        notes = "\n".join(f"- {name} {pin['version']} ({pin['revision'][:12]})"
+                          for name, pin in sorted(record["pins"].items()))
+        run(GH, "release", "create", tag, asset, manifest, feed, *flags, "--title", f"EngineRouter {tag}",
+            "--notes", "Opt-in nightly for Apple silicon. Use macOS 26.2 or later for all four engines. "
+            "vMLX versions refer to the Osaurus release.\n\n" + notes)
+    # Even after an interrupted upload, never advance a feed using somebody else's tag or assets.
+    require(api(f"git/ref/tags/{tag}", "--jq", ".object.sha") == record["commit"],
+            "Release tag points at a different commit")
+    for file in (asset, manifest, feed):
+        check_download(f"{BASE}/{tag}/{file.name}", file)
+    # A newer build may have been published while notarization or downloads were in progress.
+    existing_feed = remote(record["commit"], record["build"], resume=tag)
     if existing_feed:
         run(GH, "release", "upload", FEED_TAG, feed, "--repo", REPO, "--clobber")
     else:
         run(GH, "release", "create", FEED_TAG, feed, *flags, "--title", "EngineRouter nightly feed",
             "--notes", "Sparkle feed for opt-in nightly builds only.")
-    run("curl", "-q", "--proto", "=https", "-fsSL", "--retry", "3",
-        "--output", downloaded, FEED_URL)
-    require(file_hash(downloaded) == file_hash(feed), "Public nightly feed verification failed")
+    check_download(FEED_URL, feed)
+
+
+def publish(state, out, record, config, options):
+    tag = f"nightly-{record['version']}-{record['build']}"
+    archive = out / "EngineRouter.xcarchive"
+    metadata = plistlib.loads((archive / "Info.plist").read_bytes())
+    require(metadata["ApplicationProperties"]["ApplicationPath"] == "Applications/EngineRouter.app",
+            "Unexpected archive application path")
+    validate_app(archive / ARCHIVE_APP, record)
+    job = state / "publication-jobs" / tag
+    job.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with (job / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        receipt_file = job / "verified.json"
+        if receipt_file.exists():
+            require(json.loads(receipt_file.read_bytes()) == record, "Different build already owns this job")
+        else:
+            receipt_file.write_text(json.dumps(record, sort_keys=True))
+        # Only a previously verified, staged job can resume an upload.
+        staged = (job / "release").is_dir()
+        existing_feed = remote(record["commit"], record["build"], resume=tag if staged else None)
+        resume = False
+        for name in ([tag] if existing_feed else [tag, FEED_TAG]):
+            refs = api(f"git/matching-refs/tags/{name}", "--jq", ".[].ref").splitlines()
+            if f"refs/tags/{name}" in refs:
+                require(staged and name == tag, f"Release tag {name} already exists")
+                published = json.loads(api(f"releases/tags/{tag}"))
+                require(published["prerelease"] and not published["draft"], "Unexpected existing release")
+                resume = True
+        asset, feed = prepare(job, archive, record, tag, config, options)
+        upload(tag, asset, feed, record, resume)
+        print(f"Published {BASE}/{tag}/{asset.name}")
 
 
 def main():
+    os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("state", "source", "inputs", "out"):
+    for name in ("state", "out"):
         parser.add_argument("--" + name, type=Path, required=name == "state")
     parser.add_argument("--build", type=int)
     parser.add_argument("--version")
     parser.add_argument("--commit")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--probe", action="store_true",
+                        help="Check access and sign a disposable Sparkle test file without uploading")
     args = parser.parse_args()
     state = args.state.resolve()
     config, options = configuration(state)
-    if args.check:
+    if args.check or args.probe:
         remote(args.commit, args.build)
-        print("Developer ID, notary profile, Sparkle and GitHub prerequisites verified.")
+        if args.probe:
+            with tempfile.TemporaryDirectory(dir=state) as tmp:
+                probe = Path(tmp) / "probe.zip"
+                probe.write_bytes(os.urandom(128))
+                sign = (Path(config["sparkleTools"]) / "sign_update", "--account", BUNDLE)
+                signature = run(*sign, "-p", probe).decode().strip()
+                run(*sign, "--verify", probe, signature)
+                print("Signed and verified a temporary Sparkle payload.")
+        print("Publisher configuration, Sparkle public key and GitHub access verified.")
         return
     if not all((args.out, args.version, args.build, args.commit)):
         parser.error("Publishing requires --out, --version, --build, --commit")
-    # Deliberately do not rebuild from --source or --inputs with signing credentials.
     out = args.out.resolve()
     record = receipt(out, args.commit, args.version, args.build)
-    tag = f"nightly-{args.version}-{args.build}"
-    existing_feed = remote(args.commit, args.build)
-    for name in ([tag] if existing_feed else [tag, FEED_TAG]):
-        refs = api(f"git/matching-refs/tags/{name}", "--jq", ".[].ref").splitlines()
-        require(f"refs/tags/{name}" not in refs, f"Release tag {name} already exists")
-    with tempfile.TemporaryDirectory(prefix="publish-", dir=state) as directory:
-        stage = Path(directory)
-        app, minimum = export(stage, out / "EngineRouter.xcarchive", record, options, config["notaryProfile"])
-        asset = stage / f"EngineRouter-{tag}.zip"
-        run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, asset)
-        feed = make_feed(Path(config["sparkleTools"]), tag, asset, minimum, record)
-        upload(tag, asset, feed, record, existing_feed)
-        print(f"Published {BASE}/{tag}/{asset.name}")
+    publish(state, out, record, config, options)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Nightly publication unavailable. {error}")

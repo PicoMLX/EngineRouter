@@ -1,7 +1,7 @@
 # Magnitude worker for EngineRouter
 
 This binary runs in the **separate EngineRouter app**. It uses the
-[0.3.30 Magnitude source](https://github.com/magnitudedev/magnitude/tree/6b15ae63a1920891f444a830a8880ad31d86edf1/inference/engine)
+[0.3.31 Magnitude source](https://github.com/magnitudedev/magnitude/tree/f98450f4c057aab07078a04f0b3e90d8efe3e109/inference/engine)
 and speaks EngineRouterRemote's v1 protocol on standard input and output.
 The app's agent starts it on demand. It does not require a Magnitude
 daemon, an HTTP endpoint, or network access at runtime. Keep the binary

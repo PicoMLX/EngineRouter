@@ -95,6 +95,7 @@ def fingerprint(log):
     if not stages or stages[-1] not in ("native", "adapter", "lifecycle") and not stages[-1].startswith("packaged-"):
         return None
     error = re.search(r"patch failed|patch does not apply|hunk #\d+ failed|conflict in |"
+                      r"\d+ out of \d+ hunks? failed\b|"
                       r"error\[E\d+\]|error: |panic:|fatal error|segmentation fault|"
                       r"crash(?:ed)?|EXC_BAD_ACCESS|recorded an issue|assertionerror|abort trap", text, re.I)
     if not error:
@@ -159,11 +160,21 @@ def promote(state, run, record):
 
 
 def publish_pending(state, good, record):
-    if not record or not (state / "publication.json").is_file():
+    if not record:
         return "disabled"
-    if read(state / "published.json") == record["build"]:
+    local = (state / "publication.json").is_file()
+    inbox = read(state / "signing-inbox.json")
+    if not local and not inbox:
+        return "disabled"
+    if local and inbox:
+        raise ValueError("Choose either a signing inbox or local publication")
+    if read(state / "published.json", 0) >= record["build"]:
         return "published"
     out = good.parent / "out"
+    if inbox:
+        import handoff
+        handoff.enqueue(Path(inbox["path"]), out, record)
+        return "queued"
     subprocess.run([sys.executable, "-B", HERE / "publish.py", "--state", state, "--out", out,
                     "--version", record["version"], "--build", str(record["build"]),
                     "--commit", record["commit"]], env=environment(state), timeout=5400, check=True)
@@ -220,6 +231,9 @@ def pipeline(state, commit, status, check=False, bootstrap=False):
     status["build"] = last["build"] if last else None
     quarantine_file = state / "quarantine.json"
     held = read(quarantine_file, {})
+    # Finish a previous upload before a newer verified build can replace "good".
+    if not check and last and last["commit"] == commit and not bootstrap:
+        status["publication"] = publish_pending(state, good, last)
     pending = poll(pins, held, commit, status)
     status["pending"] = list(pending)
     if check:
@@ -275,7 +289,8 @@ def pipeline(state, commit, status, check=False, bootstrap=False):
                     repair(state, run, name, pin, original, log, commit)
                 except OPERATIONAL as exc:
                     status["errors"].append(f"{name} repair needs review. {exc}")
-    status["publication"] = publish_pending(state, good, last)
+    if "publication" not in status or status["result"] == "verified" or bootstrap:
+        status["publication"] = publish_pending(state, good, last)
 
 
 def notify(message):
@@ -311,8 +326,6 @@ def main():
             write(state / "status.json", status)
             if status["errors"]:
                 notify(f"Review nightly failures in {state}/status.json")
-            elif status["result"] == "verified":
-                notify(f"Build {status['build']} passed. Publication {status['publication']}.")
         if status["errors"]:
             sys.exit(1)
 
