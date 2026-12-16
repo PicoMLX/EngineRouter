@@ -40,8 +40,8 @@ upstream check.
 
 PicoCore needs Hugging Face metadata and a chat template from the **same
 checkpoint** to format prompts. Magnitude reads the weights and tokenizer
-from one complete GGUF. Place all these files together in a fresh folder,
-without symlinks, additional quants, shards, projectors or MLX weights.
+from one complete GGUF model. Place all these files together in a fresh folder,
+without symlinks, additional quants, projectors or MLX weights.
 PicoCore compares token IDs with the worker before generating.
 
 For example, the following downloads about 230 MB from LiquidAI's public
@@ -74,6 +74,24 @@ in **Settings → Models**. Use Pico’s shared app-group library so the
 sandboxed worker can read the copied files. A standalone GGUF lacks the
 files Pico uses for chat and tool formatting.
 
+## DeepSeek V4.1 Flash 1214
+
+For text inference, put all six [Unsloth UD-IQ2_XXS shards](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/tree/main/UD-IQ2_XXS)
+in one flat folder with the matching [DeepSeek metadata](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)
+and a compatible chat template. Keep the original shard names. Optionally add
+[DeepSeek-V4.1-Flash-1214-DSpark.gguf](https://huggingface.co/magnitudedev/DeepSeek-V4.1-Flash-1214-GGUF/tree/main)
+in the same folder. The pinned runtime does not support the rotated routed
+expert tensors of Magnitude's own 1214 IQ2 and IQ3 variants. Do not rename
+those tensors, since the required activation rotation affects the result.
+
+First load measures the device and storage volume. The worker caches these
+records and prepared kernels under the companion's Caches/EngineRouter/Magnitude
+directory by source revision. Direct worker tests can set PICO_MAGNITUDE_CACHE
+to an absolute directory. Preview and open both plan against current memory.
+The diagnostic stream reports the plan form and startup bytes. A streamed plan
+may grow or shrink the expert cache during generation. Cold preparation can
+take several minutes.
+
 ## Runtime limits
 
 * Text tokens only. The registered architectures are candidates. Magnitude's
@@ -91,7 +109,6 @@ files Pico uses for chat and tool formatting.
   top-k at or above the vocabulary size keeps every token. Magnitude's
   fixed history window differs from Pico's penalty settings, so the
   worker omits those capabilities.
-* The worker uses the runtime's default kernels and transient prompts.
-  It maintains no persistent tuning or cross-request prefix cache. The
-  entire checkpoint must fit in memory. Streaming experts from disk
-  requires machine measurements that this worker does not collect.
+* Prompts are transient. Only deepseek41 uses measured placement and
+  persistent kernel tuning. Other families retain the default kernels and
+  must fit in memory.

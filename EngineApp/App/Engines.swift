@@ -64,6 +64,10 @@ enum Engines {
                 return engine
             case .magnitude:
                 let path = url.path
+                let cache = URL.cachesDirectory.appending(path: "EngineRouter/Magnitude")
+                guard setenv("PICO_MAGNITUDE_CACHE", cache.path, 1) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
                 let arguments = [strdup(path), strdup(describe ? "--describe-engine" : "--serve-engine"), nil]
                 defer { arguments.forEach { free($0) } }
                 execv(path, arguments)
