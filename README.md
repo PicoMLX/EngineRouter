@@ -532,9 +532,10 @@ and the parent connects with `RemoteEngines.connect(app:toServer:fromServer:)`.
   connection, so cancel it when letting the engines go.
 - **Signatures.** Each side requires the other's signature.
   `codeSigningRequirement(team:appStoreIdentifiers:)` accepts the team's
-  Apple Development and Developer ID certificates. Apple re-signs App Store
-  builds with a certificate that doesn't name the team, so the side that
-  serves names the App Store bundle identifiers it accepts.
+  Apple Development and Developer ID certificates. For builds Apple re-signs
+  through the Mac App Store or TestFlight, the server requires an allowed
+  bundle identifier and the corresponding Apple signing certificate. TestFlight
+  builds must also carry the expected team identifier entitlement.
 
 ### Each engine in a process of its own
 

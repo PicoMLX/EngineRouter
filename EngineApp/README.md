@@ -30,7 +30,7 @@ Every role starts at `App/main.swift`.
   service, `group.com.starlingprotocol.pico.engines`. It serves Pico one
   `ProcessEngine` for each engine the build carries, through
   `EngineRouterRemote`'s `EngineServer` and `EngineListener`, and it takes
-  only Pico, signed by our team, or Pico's App Store build. It lists the
+  our team's signatures and Pico's App Store and TestFlight builds. It lists the
   engines from the record the build wrote, so listing them loads none. A
   model's engine starts in a process of its own when the model opens.
 - **A worker** loads a single native library or runs the Magnitude or

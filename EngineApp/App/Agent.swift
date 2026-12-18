@@ -27,8 +27,7 @@ enum Agent {
 
     /// Our team, whose Developer ID and Apple Development certificates sign Pico.
     private static let team = "TPKP4XK352"
-    /// Pico's own apps, which Apple signs for the App Store with a
-    /// certificate that doesn't name our team.
+    /// Pico apps that Apple re-signs for the Mac App Store and TestFlight.
     private static let picoIdentifiers = ["com.starlingprotocol.PicoServer", "com.starlingprotocol.Pico"]
     private static let log = Logger(subsystem: "com.starlingprotocol.enginerouter", category: "agent")
 
