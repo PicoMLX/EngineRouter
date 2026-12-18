@@ -10,18 +10,31 @@ enum Agent {
     /// Named under Pico's app group: a sandboxed app can only look up a
     /// service whose name starts with one of its groups.
     static let machServiceName = "group.com.starlingprotocol.pico.engines"
-    private static var service: SMAppService { .agent(plistName: "com.starlingprotocol.enginerouter.agent.plist") }
+    private static var processRecord: ProcessRecord {
+        ProcessRecord(url: supportFolder.appending(path: "engine-processes.json"))
+    }
 
-    /// The agent's status, asked off the main thread like ``change(add:)``.
-    @concurrent static func status() async -> SMAppService.Status { service.status }
+    /// Only the window uses Service Management. Its signature checks can block.
+    @MainActor final class RegistrationService: AgentService {
+        nonisolated private static var service: SMAppService {
+            .agent(plistName: "com.starlingprotocol.enginerouter.agent.plist")
+        }
 
-    /// Adds or removes the agent. Off the main thread: adding checks the
-    /// app's signature, which macOS flags when it blocks the window.
-    @concurrent static func change(add: Bool) async throws {
-        if add {
-            try service.register()
-        } else {
-            try await service.unregister()
+        var removedByUser: Bool {
+            get { UserDefaults.standard.bool(forKey: "agentRemovedByUser") }
+            set { UserDefaults.standard.set(newValue, forKey: "agentRemovedByUser") }
+        }
+
+        @concurrent func hasRunningWorkers() async -> Bool { processRecord.hasRunningProcesses }
+        @concurrent func status() async -> SMAppService.Status { Self.service.status }
+        @concurrent func register() async throws { try Self.service.register() }
+        @concurrent func unregister() async throws { try await Self.service.unregister() }
+
+        func matchesRunningAgent() async throws -> Bool {
+            try await RemoteEngines.checkAgent(
+                machServiceName: machServiceName,
+                codeSigningRequirement: codeSigningRequirement(team: team) + #" and identifier "com.starlingprotocol.enginerouter""#,
+                version: AppVersion.current)
         }
     }
 
@@ -36,7 +49,7 @@ enum Agent {
 
     static func run() -> Never {
         Task { @MainActor in
-            let record = ProcessRecord(url: supportFolder.appending(path: "engine-processes.json"))
+            let record = processRecord
             let version = AppVersion.current
             let engines = EngineRecord.read().map { description in
                 ProcessEngine(description) {

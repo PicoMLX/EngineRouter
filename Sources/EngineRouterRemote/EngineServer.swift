@@ -96,6 +96,18 @@ public actor EngineServer {
         return nextSession
     }
 
+    /// A probe never acquires a session or receives model information.
+    func checkRegistration(_ expected: RemoteRequest.Registration) -> RemoteReply.Result {
+        if !updating, expected.version == version,
+           expected.bundlePath == Bundle.main.bundleURL.resolvingSymlinksInPath().path {
+            return .bool(true)
+        }
+        if let holder = sessions.values.first ?? models.values.first?.app {
+            return .failure(.remote(.heldByAnotherApp(holder)))
+        }
+        return .bool(false)
+    }
+
     /// Lets the session serve `app`, unless another app holds the server.
     func admit(session: Int, app: String) -> RemoteReply.Result {
         if let holder = sessions.values.first ?? models.values.first?.app, holder != app {
@@ -295,6 +307,9 @@ actor ServerSession {
                 return reply(id, .unreadable(contractVersion: RemoteContract.contractVersion))
             }
             guard self.app == nil else { return reply(id, .failure(.message(ServerError.secondHello.description))) }
+            if let expected = request.registration {
+                return reply(id, await server.checkRegistration(expected))
+            }
             let greeting = await server.admit(session: self.id, app: app)
             if case .hello = greeting {
                 self.app = app

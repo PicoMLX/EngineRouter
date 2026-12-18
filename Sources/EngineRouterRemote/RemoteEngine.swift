@@ -44,6 +44,33 @@ public struct RemoteEngines: Sendable {
     /// Hands the service one end of each of two pipes and talks over the
     /// other ends. Tests pass a connection to a listener in their own process.
     static func connect(xpcConnection: sending NSXPCConnection, app: String) async throws -> RemoteEngines {
+        let session = try await openSession(xpcConnection)
+        return try await connect(session: session, app: app)
+    }
+
+    /// The companion window checks its own signed agent before trusting
+    /// Service Management's enabled status. Never claim Pico's engine slot.
+    public static func checkAgent(
+        machServiceName: String, codeSigningRequirement: String, version: String
+    ) async throws -> Bool {
+        let connection = NSXPCConnection(machServiceName: machServiceName)
+        connection.setCodeSigningRequirement(codeSigningRequirement)
+        return try await checkAgent(connection, version: version, bundleURL: Bundle.main.bundleURL)
+    }
+
+    static func checkAgent(
+        _ connection: sending NSXPCConnection, version: String, bundleURL: URL
+    ) async throws -> Bool {
+        // An agent recovering from a crash waits up to 30 seconds for old workers.
+        let session = try await openSession(connection, timeout: .seconds(45))
+        defer { session.disconnect() }
+        return try await session.checkRegistration(
+            .init(version: version, bundlePath: bundleURL.resolvingSymlinksInPath().path))
+    }
+
+    private static func openSession(
+        _ xpcConnection: sending NSXPCConnection, timeout: Duration? = nil
+    ) async throws -> RemoteSession {
         xpcConnection.remoteObjectInterface = NSXPCInterface(with: RemoteEngineXPC.self)
         xpcConnection.resume()
         let toServer = Pipe()
@@ -51,7 +78,7 @@ public struct RemoteEngines: Sendable {
         let started: Result<Void, any Error>
         do {
             try await startSession(
-                xpcConnection, input: toServer.fileHandleForReading, output: fromServer.fileHandleForWriting)
+                xpcConnection, input: toServer.fileHandleForReading, output: fromServer.fileHandleForWriting, timeout: timeout)
             started = .success(())
         } catch {
             started = .failure(error)
@@ -64,20 +91,28 @@ public struct RemoteEngines: Sendable {
             xpcConnection.invalidate()
             throw error
         }
-        let session = RemoteSession(
+        return RemoteSession(
             toServer: toServer.fileHandleForWriting, fromServer: fromServer.fileHandleForReading,
             xpcConnection: xpcConnection)
-        return try await connect(session: session, app: app)
     }
 
     /// Returns once the service has started the session.
     private static func startSession(
-        _ xpcConnection: NSXPCConnection, input: FileHandle, output: FileHandle
+        _ xpcConnection: NSXPCConnection, input: FileHandle, output: FileHandle, timeout: Duration?
     ) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             // XPC calls either the reply or the error handler; this guards against both.
             let pending = Mutex<CheckedContinuation<Void, any Error>?>(continuation)
+            // launchd can leave the request pending when a registered app has moved.
+            let timer = timeout.map { duration in
+                Task {
+                    do { try await Task.sleep(for: duration) } catch { return }
+                    pending.withLock { $0.take() }?.resume(throwing: RemoteEngineError.connection(
+                        "Timed out waiting for macOS to start the agent."))
+                }
+            }
             let failed: @Sendable (any Error) -> Void = { error in
+                timer?.cancel()
                 pending.withLock { $0.take() }?.resume(throwing: RemoteEngineError.connection(
                     "The engine service did not start: \(error.localizedDescription)"))
             }
@@ -85,6 +120,7 @@ public struct RemoteEngines: Sendable {
                 return failed(RemoteEngineError.connection("The connection offers no engine service."))
             }
             service.serve(input: input, output: output) {
+                timer?.cancel()
                 pending.withLock { $0.take() }?.resume()
             }
         }
@@ -348,6 +384,25 @@ final class RemoteSession: Sendable {
     var isConnected: Bool { connection.isOpen }
     var isUpdating: Bool { connection.isUpdating }
 
+    func checkRegistration(
+        _ expected: RemoteRequest.Registration, timeout: Duration = .seconds(5)
+    ) async throws -> Bool {
+        // A successful XPC handoff doesn't guarantee a reply on the pipe.
+        let timer = Task { [connection] in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            connection.end()
+        }
+        defer { timer.cancel() }
+        let result = try await connection.call(
+            .hello(contractVersion: RemoteContract.contractVersion, app: "com.starlingprotocol.enginerouter.registration"),
+            registration: expected)
+        switch result {
+        case .bool(let matches): return matches
+        case .hello: return false  // A legacy agent cannot attest to its location.
+        default: throw RemoteEngineError.malformedReply
+        }
+    }
+
     func disconnected() async {
         await connection.ended()
     }
@@ -411,14 +466,16 @@ final class RemoteConnection: Sendable {
     }
 
     /// Sends a request that has one answer and returns it.
-    func call(_ call: RemoteRequest.Call) async throws -> RemoteReply.Result {
+    func call(
+        _ call: RemoteRequest.Call, registration: RemoteRequest.Registration? = nil
+    ) async throws -> RemoteReply.Result {
         let result = try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<RemoteReply.Result, any Error>) in
             guard let id = register(.reply(continuation)) else {
                 return continuation.resume(throwing: RemoteEngineError.disconnected)
             }
-            var request = RemoteRequest(id: id, call: call)
-            if case .hello = call { request.observeUpdates = true }
+            var request = RemoteRequest(id: id, call: call, registration: registration)
+            if case .hello = call, registration == nil { request.observeUpdates = true }
             if !writer.send(request) { fail(id, with: RemoteEngineError.disconnected) }
         }
         if let error = Self.error(in: result) { throw error }
@@ -572,7 +629,7 @@ final class RemoteConnection: Sendable {
     }
 
     /// The server is gone: every request in flight fails, and so does every later one.
-    private func end() {
+    fileprivate func end() {
         let (waiters, endWaiters) = state.withLock { state in
             state.isClosed = true
             defer {

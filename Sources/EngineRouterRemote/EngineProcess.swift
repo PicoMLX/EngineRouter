@@ -81,10 +81,18 @@ public final class ProcessRecord: Sendable {
         self.url = url
     }
 
+    private var recorded: [Entry] {
+        (try? JSONDecoder().decode([Entry].self, from: Data(contentsOf: url))) ?? []
+    }
+
+    /// A draining agent may refuse XPC while its workers are still in use.
+    /// Check the on-disk record without modifying it or signalling processes.
+    public var hasRunningProcesses: Bool { recorded.contains(where: Self.isRunning) }
+
     /// Returns once every process the file names has exited. One still
     /// running after `grace` is ended.
     public func waitForEarlierProcesses(grace: Duration) async {
-        let earlier = (try? JSONDecoder().decode([Entry].self, from: Data(contentsOf: url))) ?? []
+        let earlier = recorded
         let deadline = ContinuousClock.now + grace
         var ended = false
         while case let running = earlier.filter(Self.isRunning), !running.isEmpty {
