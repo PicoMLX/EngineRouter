@@ -21,11 +21,17 @@ Live engine tests require their respective model and worker inputs.
 
 Every role starts at `App/main.swift`.
 
-- **The app.** Opening it adds the launch agent with
-  `SMAppService.agent(plistName:)`. macOS tells the person a background item
-  was added. They can check its approval or turn it off in
-  System Settings → Login Items, which the window then shows. macOS reports
-  an agent that was never added as not found, so the app adds it then too.
+- **The app.** Drag EngineRouter into Applications in Finder, then open it.
+  If macOS runs it from App Translocation or a read-only volume, the window
+  explains how to move it and skips registration and Sparkle.
+  On first launch it adds the agent using `SMAppService`. It respects
+  System Settings → Login Items and remembers **Remove the Agent** until
+  you choose **Add the Agent**.
+  The window verifies the signed agent’s build and bundle location over XPC.
+  If the wrong copy answers or the enabled job fails to respond twice, the app
+  unregisters it, registers the current copy and checks the result once.
+  If a client holds the stale agent or an unreachable agent has live workers,
+  the window waits and retries while open. A failed repair shows **Try Again**.
 - **The agent** (`--agent`). launchd starts it when Pico looks up its Mach
   service, `group.com.starlingprotocol.pico.engines`. It serves Pico one
   `ProcessEngine` for each engine the build carries, through

@@ -371,9 +371,11 @@ struct ProcessEngineTests {
             .appending(path: "ProcessEngineTests-\(UUID().uuidString)/processes.json")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let earlier = ProcessRecord(url: url)
+        #expect(!earlier.hasRunningProcesses)
         let sleep = URL(fileURLWithPath: "/bin/sleep")
         let short = try EngineProcess.start(executable: sleep, arguments: ["0.5"], record: earlier)
         let long = try EngineProcess.start(executable: sleep, arguments: ["30"], record: earlier)
+        #expect(ProcessRecord(url: url).hasRunningProcesses)
 
         let clock = ContinuousClock()
         let waited = await clock.measure {
@@ -383,6 +385,7 @@ struct ProcessEngineTests {
         #expect(waited < .seconds(20))
         await short.exited()
         await long.exited()
+        #expect(!ProcessRecord(url: url).hasRunningProcesses)
 
         let again = await clock.measure {
             await ProcessRecord(url: url).waitForEarlierProcesses(grace: .seconds(20))

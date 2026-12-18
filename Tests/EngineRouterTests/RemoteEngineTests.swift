@@ -702,6 +702,54 @@ struct RemoteEngineTests {
         #expect(remote.engines.first?.isExclusive == true)
     }
 
+    @Test("A signed registration check compares build and location without occupying or interrupting Pico")
+    func agentRegistrationOverXPC() async throws {
+        let ours = try Self.ownCodeSigningRequirement()
+        let version = "0.1.4 (13)"
+        let server = EngineServer(engines: [], version: version)
+        try await Self.listening(server, requirement: ours) { endpoint in
+            func check(_ build: String, _ url: URL = Bundle.main.bundleURL) async throws -> Bool {
+                let connection = NSXPCConnection(listenerEndpoint: endpoint)
+                connection.setCodeSigningRequirement(ours)
+                return try await RemoteEngines.checkAgent(connection, version: build, bundleURL: url)
+            }
+            #expect(try await check(version))
+            #expect(try await !check("0.1.2 (10)"))
+            #expect(try await !check(version, URL(filePath: "/some/other/EngineRouter.app")))
+            let pico = try await RemoteEngines.connect(xpcConnection: NSXPCConnection(listenerEndpoint: endpoint), app: "Pico")
+            defer { pico.disconnect() }
+            #expect(try await check(version))
+            await #expect(throws: RemoteEngineError.heldByAnotherApp("Pico")) {
+                _ = try await check("different")
+            }
+            #expect(pico.isConnected)
+        }
+    }
+
+    @Test("An older agent replies with a normal greeting and needs replacement")
+    func legacyRegistration() async throws {
+        let server = HandDrivenServer()
+        defer { server.end() }
+        let session = RemoteSession(toServer: server.toServer, fromServer: server.fromServer, xpcConnection: nil)
+        let expected = RemoteRequest.Registration(version: "0.1.4 (13)", bundlePath: "/Applications/EngineRouter.app")
+        let check = Task { try await session.checkRegistration(expected) }
+        let hello = try #require(await server.next())
+        #expect(hello.registration == expected)
+        #expect(hello.observeUpdates == nil)
+        server.answer(hello.id, .hello(contractVersion: 1, version: "0.1.2 (10)", engines: [], closingModels: []))
+        #expect(try await !check.value)
+    }
+
+    @Test("A stalled pipe cannot leave the agent check spinning indefinitely")
+    func agentRegistrationTimeout() async {
+        let server = HandDrivenServer()
+        defer { server.end() }
+        let session = RemoteSession(toServer: server.toServer, fromServer: server.fromServer, xpcConnection: nil)
+        await #expect(throws: RemoteEngineError.disconnected) {
+            _ = try await session.checkRegistration(.init(version: "1", bundlePath: "/"), timeout: .milliseconds(20))
+        }
+    }
+
     @Test("An app reaches the engines over XPC, and each side refuses a peer without the signature it requires")
     func theEnginesAnswerOverXPC() async throws {
         let ours = try Self.ownCodeSigningRequirement()

@@ -125,6 +125,14 @@ struct RemoteRequest: Codable, Equatable, Sendable {
     var call: Call
     /// On hello only. Version 1 peers can ignore the extra JSON key.
     var observeUpdates: Bool?
+    /// A registration check from the windowed app. Old agents ignore
+    /// this key and answer with a normal greeting, or report a busy app.
+    var registration: Registration?
+
+    struct Registration: Codable, Equatable, Sendable {
+        let version: String
+        let bundlePath: String
+    }
 }
 
 /// A server's answer to the request with the same ID.

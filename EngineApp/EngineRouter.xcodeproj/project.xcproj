@@ -29,6 +29,7 @@
       "children": [
         { "path": "main.swift", "target-membership": [ "EngineRouterApp/compile-sources" ] },
         { "path": "Agent.swift", "target-membership": [ "EngineRouterApp/compile-sources" ] },
+        { "path": "AgentRegistration.swift", "target-membership": [ "EngineRouterApp/compile-sources", "EngineRouterAppTests/compile-sources" ] },
         {
           "path": "Engines.swift",
           "target-membership": [
