@@ -30,23 +30,24 @@ enum RemoteContract {
 /// a connection to check the other with.
 ///
 /// It accepts the team's own certificates: Apple Development, and the
-/// Developer ID an engine app ships with. Apple signs an App Store build with
-/// a certificate of its own that doesn't name the team, so an App Store build
-/// is accepted only by one of `appStoreIdentifiers`, which Apple signs only
-/// for the team that owns them.
+/// Developer ID an engine app ships with. Apple re-signs App Store and
+/// TestFlight builds using different certificates. Restrict both to the
+/// listed signing identifiers and check the team entitlement for TestFlight.
 ///
 /// - Parameters:
 ///   - team: The team's ID, such as `ABCDE12345`.
 ///   - appStoreIdentifiers: The bundle identifiers of the team's apps that
-///     ship through the App Store. An app connecting to the engine app passes
+///     ship through the App Store or TestFlight. A client of the engine app passes
 ///     none.
 public func codeSigningRequirement(team: String, appStoreIdentifiers: [String] = []) -> String {
     let teamCertificate = "certificate leaf[subject.OU] = \"\(team)\""
     guard !appStoreIdentifiers.isEmpty else { return "anchor apple generic and \(teamCertificate)" }
     let identifiers = appStoreIdentifiers.map { "identifier \"\($0)\"" }.joined(separator: " or ")
-    // The field marks Apple's Mac App Store signing certificate.
+    let appStore = "certificate leaf[field.1.2.840.113635.100.6.1.9] exists"
+    let testFlight = "certificate leaf[field.1.2.840.113635.100.6.1.25.1] exists"
+        + " and entitlement[\"com.apple.developer.team-identifier\"] = \"\(team)\""
     return "anchor apple generic and (\(teamCertificate) or "
-        + "certificate leaf[field.1.2.840.113635.100.6.1.9] exists and (\(identifiers)))"
+        + "((\(identifiers)) and (\(appStore) or (\(testFlight)))))"
 }
 
 /// What a server says about one of its engines, when a client connects.

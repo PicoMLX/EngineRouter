@@ -728,14 +728,16 @@ struct RemoteEngineTests {
         }
     }
 
-    @Test("The team's signature requirement compiles, and takes the App Store's signature only for the identifiers given")
+    @Test("Only listed apps may use Apple distribution signatures, and TestFlight must match the team")
     func theTeamRequirement() throws {
         let plain = codeSigningRequirement(team: "ABCDE12345")
         let store = codeSigningRequirement(team: "ABCDE12345", appStoreIdentifiers: ["com.example.one", "com.example.two"])
         #expect(plain == #"anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345""#)
         #expect(store == #"anchor apple generic and (certificate leaf[subject.OU] = "ABCDE12345" or "#
-            + #"certificate leaf[field.1.2.840.113635.100.6.1.9] exists and "#
-            + #"(identifier "com.example.one" or identifier "com.example.two"))"#)
+            + #"((identifier "com.example.one" or identifier "com.example.two") and "#
+            + #"(certificate leaf[field.1.2.840.113635.100.6.1.9] exists or "#
+            + #"(certificate leaf[field.1.2.840.113635.100.6.1.25.1] exists and "#
+            + #"entitlement["com.apple.developer.team-identifier"] = "ABCDE12345"))))"#)
         for text in [plain, store] {
             var requirement: SecRequirement?
             #expect(SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess)
