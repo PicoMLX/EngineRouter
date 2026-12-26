@@ -63,7 +63,7 @@ def diagnostics(log):
         lines = stream.read().decode("utf-8", errors="replace").splitlines()
     selected = []
     for line in lines:
-        if not re.search(r"error|fatal|failed|panic|crash|signal|issue|expected|rejected", line, re.I):
+        if not re.search(r"error|fatal|failed|panic|crash|signal|issue|expected|rejected|with conflicts", line, re.I):
             continue
         if re.search(r"password|secret|bearer|authorization|credential|token\s*[=:]|api.key|"
                      r"private key|github_pat_|gh[pousr]_|sk-|https?://", line, re.I):

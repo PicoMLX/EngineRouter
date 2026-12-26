@@ -42,6 +42,8 @@ stage_files() {
     unexpected=$(find "$@" ! -type d ! -type f -print -quit)
     [[ -z "$unexpected" ]] || fail "Unexpected link or special file $unexpected"
     cp -cR "$@" "$stage/"
+    # Use the installed policy, never a Python module from the candidate.
+    run privacy python3 -B "$(dirname "$0")/check_staged.py" "$stage"
 }
 
 mimo=MiMo-V2.6-Distill-Qwen-9B-OptiQ-4bit

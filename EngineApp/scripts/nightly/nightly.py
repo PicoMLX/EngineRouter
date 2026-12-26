@@ -92,9 +92,10 @@ def fingerprint(log):
                  r"unavailable|xcrun: error|disk full|command not found", text, re.I):
         return None
     stages = re.findall(r"^Running ([\w-]+)$", text, re.M)
-    if not stages or stages[-1] not in ("native", "adapter", "lifecycle") and not stages[-1].startswith("packaged-"):
+    if not stages or stages[-1] not in ("native", "privacy", "adapter", "lifecycle") and not stages[-1].startswith("packaged-"):
         return None
     error = re.search(r"patch failed|patch does not apply|hunk #\d+ failed|conflict in |"
+                      r"applied patch to .+ with conflicts\.|ValueError: Home path found in |"
                       r"\d+ out of \d+ hunks? failed\b|"
                       r"error\[E\d+\]|error: |panic:|fatal error|segmentation fault|"
                       r"crash(?:ed)?|EXC_BAD_ACCESS|recorded an issue|assertionerror|abort trap", text, re.I)

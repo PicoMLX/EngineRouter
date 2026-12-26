@@ -36,7 +36,12 @@ dependency="$build/SourcePackages/checkouts/vmlx-swift"
     git apply "$here/pico-bridge.patch"
 )
 printf 'let picoVMLXRevision = "%s"\n' "$revision" > Sources/EngineRouterVMLXService/Revision.swift
+# Clang embeds __FILE__ in SwiftPM C++ dependencies even in stripped builds.
+# Quote the complete flag inside Xcode's list setting for Application Support.
+prefix_map="\"-ffile-prefix-map=$build=/build/vmlx\""
 xcodebuild build "${options[@]}" -configuration Release -jobs "${VMLX_BUILD_JOBS:-12}" \
+    "OTHER_CFLAGS=\$(inherited) $prefix_map" \
+    "OTHER_CPLUSPLUSFLAGS=\$(inherited) $prefix_map" \
     'OTHER_SWIFT_FLAGS=$(inherited) -DPICO_VMLX_COMPANION'
 products="$build/Derived/Build/Products/Release"
 cp "$products/enginerouter-vmlx-helper" "$output/"
