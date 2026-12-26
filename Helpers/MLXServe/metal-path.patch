@@ -1,0 +1,10 @@
+--- a/mlx/backend/metal/device.cpp
++++ b/mlx/backend/metal/device.cpp
+@@ -39,3 +39,1 @@
+-constexpr const char* default_mtllib_path = METAL_PATH;
+-
+ const std::string& metal_gpu_arch() {
+@@ -268,3 +266,1 @@
+-  // Finally try default_mtllib_path
+-  std::tie(lib, error[4]) = load_library_from_path(device, default_mtllib_path);
+   if (!lib) {

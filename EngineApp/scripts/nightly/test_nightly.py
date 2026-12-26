@@ -74,6 +74,28 @@ class Nightlies(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unexpected vMLX"):
                 r.discover("vmlx")
 
+    def test_attention_survives_silent_notifications_and_clears_after_recovery(self):
+        status = dict(self.status, started="first", finished="end", result="failed",
+                      attemptedBuild=21, errors=["Home path found in /Users/private/path",
+                                                 "Codex usage limit reached"])
+        with patch.object(job, "notify", side_effect=subprocess.TimeoutExpired("osascript", 15)):
+            job.record_status(self.state, status)
+        path = self.state / "attention.json"
+        first = job.read(path)
+        self.assertEqual(first["notificationError"], "TimeoutExpired")
+        self.assertIn("Build 21 failed privacy validation", first["message"])
+        self.assertIn("Repair quota exhausted", first["message"])
+        self.assertNotIn("/Users/", first["message"])
+        self.assertEqual(job.read(self.state / "status.json")["errors"], status["errors"])
+        with patch.object(job, "notify") as notify:
+            job.record_status(self.state, dict(self.status, started="next", finished="end", held=["mlx-serve"]))
+            self.assertTrue(notify.call_args.args[1])
+            self.assertEqual(job.read(path)["since"], "first")
+            self.assertEqual(job.read(path)["consecutiveRuns"], 2)
+            job.record_status(self.state, self.status)
+            self.assertFalse(path.exists())
+            notify.assert_called_once()
+
     def test_diagnostics(self):
         log = self.state / "log"
         for reason in ["network unavailable", "curl: (22) The requested URL returned error: 500",

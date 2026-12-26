@@ -1,0 +1,16 @@
+--- a/src/engines/mlx/generate/pipeline.zig
++++ b/src/engines/mlx/generate/pipeline.zig
+@@ -73,12 +87,10 @@ pub fn drainPipelineForBatch(self: *Generator, allocator: std.mem.Allocator) !?u
+     return token;
+ }
+
+-/// Resolve the deferred pending token: eval the lazy array and extract the u32 value.
+-/// This is called at the START of each iteration, giving the GPU maximum time
+-/// to compute since the async_eval at the END of the previous iteration.
+ /// The ONE lazy sampler for a slot's own draws: advances the seed draw index.
+ pub fn sampleLazy(self: *Generator, logits: mlx.mlx_array) mlx.mlx_array {
+     defer self.sampling.draw +%= 1;
++    if (self.sampling.mlx_lm) return samplePenalized(logits, self.prompt_ids_owned, self.generated_ids.items, self.sampling, self.xfm.s);
+     var pen: mlx.mlx_array = .{ .ctx = null };
+     defer if (pen.ctx != null) {
+         _ = mlx.mlx_array_free(pen);

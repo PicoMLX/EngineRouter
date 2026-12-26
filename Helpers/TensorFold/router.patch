@@ -72,7 +72,11 @@
      @import("forced_paths.zig").metalDevices(b, target, optimize, mods, native_server);
 --- a/zig/build/pico_lib.zig
 +++ b/zig/build/pico_lib.zig
-@@ -16,3 +16,2 @@
+@@ -9,2 +9,3 @@
+     const hub = b.createModule(.{ .root_source_file = b.path("zig/src/cli/hub.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{.{ .name = "native_engines", .module = engines }} });
++    hub.addImport("core", engines.import_table.get("tensorfold").?);
+     const lib = b.addLibrary(.{ .name = "PicoTensorFold", .linkage = .dynamic, .root_module = b.createModule(.{
+@@ -16,3 +17,2 @@
      }) });
 -    lib.root_module.addOptions("pico_build_info", @import("pico_build_info.zig").options(b));
      const install = b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .{ .custom = "native/lib" } } });

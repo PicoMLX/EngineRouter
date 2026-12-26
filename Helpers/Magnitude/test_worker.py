@@ -117,19 +117,37 @@ def check_packages(binary):
     print("Magnitude package checks passed")
 
 
-def check_sampling(binary, directory):
+def check_sampling(binary, directory, timeout=600):
     """Exercise normalization against a real model without downloading one."""
     with subprocess.Popen([binary, "--serve-engine"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
-        timer = Timer(120, worker.kill)
+        # Cold Metal compilation can continue through close. Bound the whole
+        # live check, and distinguish the watchdog from a worker crash.
+        expired = False
+
+        def expire():
+            nonlocal expired
+            if worker.poll() is None:
+                expired = True
+                worker.kill()
+
+        timer = Timer(timeout, expire)
         timer.start()
+
+        def read_exact(size, operation):
+            data = worker.stdout.read(size)
+            if len(data) != size:
+                if expired:
+                    raise TimeoutError(f"Magnitude live check timed out after {timeout}s during {operation}")
+                raise EOFError(f"Magnitude worker closed its output during {operation} (status {worker.poll()})")
+            return data
 
         def call(request_id, operation, **arguments):
             worker.stdin.write(frame(request_id, operation, **arguments))
             worker.stdin.flush()
             tokens = []
             while True:
-                size, = struct.unpack(">I", worker.stdout.read(4))
-                response = json.loads(worker.stdout.read(size))
+                size, = struct.unpack(">I", read_exact(4, operation))
+                response = json.loads(read_exact(size, operation))
                 assert response["id"] == request_id, response
                 result = response["result"]
                 if operation != "generate":
@@ -180,6 +198,8 @@ def check_sampling(binary, directory):
             worker.stdin.close()
             worker.wait()
             timer.cancel()
+        if expired:
+            raise TimeoutError(f"Magnitude live check timed out after {timeout}s during shutdown")
         assert worker.returncode == 0
     print("Magnitude live sampling checks passed")
 

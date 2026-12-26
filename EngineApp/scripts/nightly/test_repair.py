@@ -34,6 +34,14 @@ class RepairTests(unittest.TestCase):
         self.log = self.state / "failure.log"
         self.log.write_text("failure\nerror: unexpected function signature\n")
 
+    def test_usage_limit_is_distinct_from_rejected_proposals(self):
+        def limited(args, **kwargs):
+            kwargs["stdout"].write(b"ERROR: You have hit your usage limit. Try again later.")
+            raise subprocess.CalledProcessError(1, args)
+
+        with mock.patch.object(subprocess, "run", side_effect=limited), self.assertRaises(repair.UsageLimit):
+            repair.propose("magnitude", "a"*40, {"x": "Y"}, [], self.state)
+
     def test_diagnostics_filter_and_tool_isolation(self):
         self.log.write_text(f"error: {Path.home()}/build\nerror: bearer SECRET\n"
                             "error: https://user@host/repo\nraw model response\n")
