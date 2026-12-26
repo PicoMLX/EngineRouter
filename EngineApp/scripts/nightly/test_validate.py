@@ -47,6 +47,9 @@ class ValidationTests(unittest.TestCase):
                         mlx-swift_Cmlx.bundle mlx-swift_VMLXHub.bundle VMLX-Licenses ;;
                     *) exit 1 ;;
                 esac
+                if [[ $SKIP == privacy ]]; then
+                    printf '/Users/example/SourcePackages/checkouts/dependency.cc' > enginerouter-vmlx-helper
+                fi
                 if [[ $SKIP == link ]]; then
                     ln -sf ignored-source enginerouter-magnitude
                 fi
@@ -104,6 +107,13 @@ class ValidationTests(unittest.TestCase):
             self.assertFalse((self.inputs / engine / "ignored-source").exists())
             self.out.rename(self.root / engine)
         self.assertEqual((self.root / "observed").read_text().splitlines(), list(ENGINES))
+
+    def test_home_path_rejected_before_lifecycle_or_adapter(self):
+        result = self.validate("vmlx", skip="privacy")
+        self.assertIn("Home path found in enginerouter-vmlx-helper", result.stderr)
+        for name in ("lifecycle", "adapter", "release"):
+            self.assertFalse((self.out / f"{name}.log").exists())
+        self.assertFalse((self.inputs / "vmlx").exists())
 
     def test_worker_symlink_rejected_before_execution(self):
         self.assertIn("Unexpected link", self.validate("magnitude", skip="link").stderr)

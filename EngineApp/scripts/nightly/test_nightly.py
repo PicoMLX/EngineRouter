@@ -83,6 +83,12 @@ class Nightlies(unittest.TestCase):
         for count in ("1 out of 2 hunks", "1 out of 1 hunk"):
             log.write_text(f"Running native\n{count} failed--saving rejects to 'metal_targets.zig.rej'")
             self.assertTrue(job.fingerprint(log))
+        for stage, message in [
+            ("native", "Applied patch to 'src/host/engines/served.zig' with conflicts."),
+            ("privacy", "ValueError: Home path found in helper"),
+        ]:
+            log.write_text(f"Running {stage}\n{message}")
+            self.assertEqual(job.fingerprint(log), f"{stage}:{message}")
         log.write_text("Running adapter\nSegmentation fault")
         self.assertTrue(job.fingerprint(log))
         log.write_text("Running native\nerror: abc")
