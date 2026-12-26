@@ -45,5 +45,8 @@ zig build pico-lib -Dpico-only -Dunits=false -Doptimize=ReleaseFast
 
 mkdir "$output/MLXServe-Licenses"
 cp zig-out/lib/{LICENSE,LICENSE-APACHE-2.0,NOTICE} "$output/MLXServe-Licenses/"
-cp zig-out/lib/{libPicoMlxServe.dylib,mlx.metallib} "$output/"
+# The Darwin linker records original Zig source and object file paths in
+# its debug map. Preserve the exported ABI, as for TensorFold.
+xcrun strip -S -o "$output/libPicoMlxServe.dylib" zig-out/lib/libPicoMlxServe.dylib
+cp zig-out/lib/mlx.metallib "$output/"
 printf 'MLX_SERVE_LIBRARY=%s/libPicoMlxServe.dylib\n' "$output"
