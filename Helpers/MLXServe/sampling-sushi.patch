@@ -1,0 +1,36 @@
+--- a/src/host/engines/served.zig
++++ b/src/host/engines/served.zig
+@@ -22,5 +22,5 @@
+         .mlx, .plugin => null,
+         .llama => if (build_options.llama_engine) &@import("../../engines/llama/engine.zig").table else null,
+-        .ane => &@import("../../engines/ane/engine.zig").table,
++        .ane => if (@hasDecl(build_options, "ane_engine") and !build_options.ane_engine) null else &@import("../../engines/ane/engine.zig").table,
+         .sushi => @import("sushi.zig").table(),
+     };
+--- a/src/engines/mlx/generate/pipeline.zig
++++ b/src/engines/mlx/generate/pipeline.zig
+@@ -96,7 +96,8 @@
+ }
+
+ /// The ONE lazy sampler for a slot's own draws: advances the seed draw index.
+ pub fn sampleLazy(self: *Generator, logits: mlx.mlx_array) mlx.mlx_array {
+     defer self.noteSampleDraw();
++    if (self.sampling.mlx_lm) return samplePenalized(logits, self.prompt_ids_owned, self.generated_ids.items, self.sampling, self.xfm.s);
+     var pen: mlx.mlx_array = .{ .ctx = null };
+     defer if (pen.ctx != null) {
+--- a/src/embed_lib.zig
++++ b/src/embed_lib.zig
+@@ -14,2 +14,3 @@
+ // What Sushi's EXL3 module reads from its host root (`mlx_host`), as `main.zig` declares them.
++pub const mlx_scheduler = @import("engines/mlx/scheduler.zig");
+ pub const env = @import("env.zig");
+--- a/build/pico.zig
++++ b/build/pico.zig
+@@ -62,2 +62,3 @@
+     options.addOption([]const u8, "version", config.readAppVersion(b) orelse "0.0.0-dev");
++    options.addOption(i32, "wire_id", config.readWireId(b));
+     options.addOption(bool, "mas", true);
+@@ -91,2 +92,3 @@
+     });
++    mod.addImport("server_root", mod);
+     mod.addOptions("pico_build_info", source.options);

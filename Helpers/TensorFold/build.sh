@@ -12,12 +12,23 @@ bridge_sha256=a691e0290faa33695fcb5673c4c1146300bd9ebad30cb0f855d8f248012066b7
 mkdir -p "$1"
 cd "$1"
 output=$PWD
+export PATH="$here/../MetalTools:$PATH" PICO_METAL_CACHE="$output/metal-cache"
 curl -q -fsSL --retry 2 "https://api.github.com/repos/ashhart/TensorFold/tarball/$revision" -o upstream.tar.gz
 curl -q -fsSL --retry 2 "https://api.github.com/repos/PicoMLX/TensorFold/tarball/$bridge" -o fork.tar.gz
 printf '%s  upstream.tar.gz\n' "$archive_sha256" | shasum -a 256 -c -
 printf '%s  fork.tar.gz\n' "$bridge_sha256" | shasum -a 256 -c -
 mkdir source tmp
 tar -xf upstream.tar.gz -C source --strip-components=1
+# Recent GitHub archives exclude zig/tests and fixtures, switching to a
+# reduced build graph without the Metal companion target. Restore only
+# these inputs from the identical pinned Git tree, never from a moving tag.
+if [[ ! -d source/zig/tests ]]; then
+    git init --quiet --bare upstream.git
+    git --git-dir=upstream.git fetch --no-tags --depth 1 https://github.com/ashhart/TensorFold.git "$revision"
+    [[ $(git --git-dir=upstream.git rev-parse FETCH_HEAD) == "$revision" ]] || exit 1
+    git --git-dir=upstream.git --work-tree="$output/source" restore --source="$revision" --worktree -- \
+        zig/tests ':(glob)zig/src/families/**/fixtures/**'
+fi
 # Keep all engine code from the release. Only the C entry points and build target come from PicoMLX.
 prefix="PicoMLX-TensorFold-${bridge:0:7}"
 tar -xf fork.tar.gz -C source --strip-components=1 \

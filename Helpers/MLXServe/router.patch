@@ -2,7 +2,7 @@ diff --git a/src/engines/mlx/generate/pipeline.zig b/src/engines/mlx/generate/pi
 index e73e896b..c505ee4f 100644
 --- a/src/engines/mlx/generate/pipeline.zig
 +++ b/src/engines/mlx/generate/pipeline.zig
-@@ -8,6 +8,8 @@ const ssmSnapshot = transformer_mod.ssmSnapshot;
+@@ -8,8 +8,22 @@ const ssmSnapshot = transformer_mod.ssmSnapshot;
  const ssmSnapshotDeinit = transformer_mod.ssmSnapshotDeinit;
  const ssmRestore = transformer_mod.ssmRestore;
  const Generator = @import("generator.zig").Generator;
@@ -11,13 +11,7 @@ index e73e896b..c505ee4f 100644
  const applyPenaltiesCounted = @import("../sampling/filters.zig").applyPenaltiesCounted;
  const sampleTokenLazy = @import("../sampling/lazy.zig").sampleTokenLazy;
  const sampleTokenLazySplit = @import("../sampling/lazy.zig").sampleTokenLazySplit;
-@@ -73,12 +75,22 @@ pub fn drainPipelineForBatch(self: *Generator, allocator: std.mem.Allocator) !?u
-     return token;
- }
 
--/// Resolve the deferred pending token: eval the lazy array and extract the u32 value.
--/// This is called at the START of each iteration, giving the GPU maximum time
--/// to compute since the async_eval at the END of the previous iteration.
 +/// Match mlx-lm's per-penalty windows across the prompt and reply, including the first draw.
 +pub fn samplePenalized(logits: mlx.mlx_array, prompt: []const u32, generated: []const u32, sampling: SamplingParams, s: mlx.mlx_stream) mlx.mlx_array {
 +    if (sampling.mlx_lm and sampling.penalized() and (generated.len > 0 or prompt.len > 0)) {
@@ -30,13 +24,7 @@ index e73e896b..c505ee4f 100644
 +    return sampleTokenLazy(logits, sampling, s);
 +}
 +
- /// The ONE lazy sampler for a slot's own draws: advances the seed draw index.
- pub fn sampleLazy(self: *Generator, logits: mlx.mlx_array) mlx.mlx_array {
-     defer self.sampling.draw +%= 1;
-+    if (self.sampling.mlx_lm) return samplePenalized(logits, self.prompt_ids_owned, self.generated_ids.items, self.sampling, self.xfm.s);
-     var pen: mlx.mlx_array = .{ .ctx = null };
-     defer if (pen.ctx != null) {
-         _ = mlx.mlx_array_free(pen);
+ /// One pipelined step's recurrent state: the position it describes and a refcount snapshot per layer.
 diff --git a/src/sdk/util/system.zig b/src/sdk/util/system.zig
 index c861cb11..fd35b7f4 100644
 --- a/src/sdk/util/system.zig
@@ -68,3 +56,22 @@ index 9380edc1..cb57aac1 100644
 -    _ = libs.addExl3Module(b, mod, target, optimize);
      const obj = b.addObject(.{ .name = "pico_mlx_serve", .root_module = mod });
      obj.bundle_compiler_rt = true;
+--- a/scripts/build-mlx-static.sh
++++ b/scripts/build-mlx-static.sh
+@@ -39,5 +39,8 @@
+ done
+
++# Keep the colocated metallib lookup, drop the deleted scratch fallback.
++git -C "$MLX_SRC" apply "$SCRIPT_DIR/../patches/metal-path.patch"
+ HIDDEN=(
++  -DCMAKE_PROJECT_INCLUDE_BEFORE="$BUILD_ROOT/paths.cmake"
+   -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+   -DCMAKE_C_VISIBILITY_PRESET=hidden
+@@ -45,4 +48,7 @@
+   -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON
+ )
++
++mkdir -p "$BUILD_ROOT"
++echo 'add_compile_options("-ffile-prefix-map=$ENV{PICO_MLX_ROOT}=/build/mlx")' > "$BUILD_ROOT/paths.cmake"
+
+ # ── mlx (C++ core + metallib) ────────────────────────────────────────────────

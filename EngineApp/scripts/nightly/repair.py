@@ -73,6 +73,10 @@ def diagnostics(log):
     return selected[-24:]
 
 
+class UsageLimit(Exception):
+    """The CLI reported a temporary quota failure before returning a proposal."""
+
+
 def propose(engine, revision, files, failures, job):
     # Codex receives the permitted files as data and returns exact replacements.
     # It has no reason to inspect the working tree or run a command.
@@ -105,9 +109,17 @@ def propose(engine, revision, files, failures, job):
             "--output-schema", str(schema), "--output-last-message", str(result)]
     for feature in DISABLED:
         args.extend(["--disable", feature])
-    with (job / "codex.log").open("xb") as output:
-        subprocess.run(args + ["-"], input=prompt.encode(), cwd=job, env=environment(),
-                       stdout=output, stderr=subprocess.STDOUT, check=True, timeout=600)
+    log = job / "codex.log"
+    try:
+        with log.open("xb") as output:
+            subprocess.run(args + ["-"], input=prompt.encode(), cwd=job, env=environment(),
+                           stdout=output, stderr=subprocess.STDOUT, check=True, timeout=600)
+    except subprocess.CalledProcessError as exc:
+        with log.open("rb") as stream:
+            stream.seek(max(0, log.stat().st_size - 4096))
+            if re.search(rb"^ERROR: .*hit your usage limit", stream.read(), re.M):
+                raise UsageLimit from exc
+        raise
     if result.is_symlink() or result.stat().st_size > 65536:
         raise ValueError("Unexpected Codex result")
     return json.loads(result.read_text())["edits"]
@@ -317,6 +329,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except UsageLimit:
+        print("Codex usage limit reached. Repair deferred for review.", file=sys.stderr)
+        sys.exit(os.EX_TEMPFAIL)
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
         print(f"Nightly repair stopped. {error}", file=sys.stderr)
         sys.exit(1)

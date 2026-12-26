@@ -242,6 +242,7 @@ def pipeline(state, commit, status, check=False, bootstrap=False):
         return
     if pending or bootstrap or revalidate:
         build, version = allocate(state, root / PROJECT, last)
+        status["attemptedBuild"] = build
         run = state / "runs" / str(build)
         inputs = run / "inputs"
         inputs.mkdir(parents=True)
@@ -289,14 +290,66 @@ def pipeline(state, commit, status, check=False, bootstrap=False):
                 try:
                     repair(state, run, name, pin, original, log, commit)
                 except OPERATIONAL as exc:
-                    status["errors"].append(f"{name} repair needs review. {exc}")
+                    if isinstance(exc, subprocess.CalledProcessError) and exc.returncode == os.EX_TEMPFAIL:
+                        status["errors"].append(f"{name} repair deferred. Codex usage limit reached.")
+                    else:
+                        status["errors"].append(f"{name} repair needs review. {exc}")
     if "publication" not in status or status["result"] == "verified" or bootstrap:
         status["publication"] = publish_pending(state, good, last)
 
 
-def notify(message):
-    program = 'on run argv\n display notification (item 1 of argv) with title "EngineRouter nightly"\nend run'
-    subprocess.run(["/usr/bin/osascript", "-e", program, message], check=False, timeout=15)
+def notify(message, repeated):
+    program = 'on run argv\n display notification (item 1 of argv) with title "EngineRouter nightly"'
+    if repeated:
+        program += ' sound name "Basso"'
+    subprocess.run(["/usr/bin/osascript", "-e", program + "\nend run", message], check=True, timeout=15)
+
+
+def record_status(state, status):
+    """Leave an actionable local record even if macOS silences notifications."""
+    path = state / "attention.json"
+    errors, held = status["errors"], status["held"]
+    if not errors and not held:
+        write(state / "status.json", status)
+        path.unlink(missing_ok=True)
+        return
+
+    try:
+        previous = read(path, {})
+        count = previous.get("consecutiveRuns", 0) + 1
+    except (ValueError, AttributeError, TypeError):
+        # A damaged alert must not suppress the next status or notification.
+        previous, count = {}, 1
+    build = status.get("attemptedBuild")
+    label = f"Build {build}" if build else "Nightly"
+    # Never put raw exceptions, local paths or candidate-provided text on the lock screen.
+    if status["result"] == "failed":
+        reason = "failed privacy validation" if any("Home path found" in e for e in errors) else "failed"
+    elif held:
+        reason = "has quarantined updates"
+    else:
+        reason = "needs review"
+    message = f"{label} {reason}."
+    if held:
+        message += " Held " + ", ".join(held) + "."
+    if any("Codex usage limit" in e for e in errors):
+        message += " Repair quota exhausted."
+    if count > 1:
+        message += f" {count} consecutive runs need attention."
+    message += " See Nightly/status.json."
+    alert = {"since": previous.get("since", status["started"]), "last": status["finished"],
+             "consecutiveRuns": count, "message": message}
+    status["attention"] = alert
+    write(state / "status.json", status)
+    write(path, alert)
+    print(message, file=sys.stderr)
+    try:
+        notify(message, count > 1)
+    except (OSError, subprocess.SubprocessError) as exc:
+        alert["notificationError"] = type(exc).__name__
+        print(f"Nightly notification failed ({type(exc).__name__})", file=sys.stderr)
+        write(path, alert)
+        write(state / "status.json", status)
 
 
 def main():
@@ -322,11 +375,9 @@ def main():
             status["errors"].append(f"{type(exc).__name__} {exc}")
             status["result"] = "failed"
         status["finished"] = datetime.now().astimezone().isoformat()
-        print(json.dumps(status, indent=2), flush=True)
         if not args.check:
-            write(state / "status.json", status)
-            if status["errors"]:
-                notify(f"Review nightly failures in {state}/status.json")
+            record_status(state, status)
+        print(json.dumps(status, indent=2), flush=True)
         if status["errors"]:
             sys.exit(1)
 

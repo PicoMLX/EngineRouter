@@ -123,6 +123,18 @@ status. See `launch.log`, `error.log` and `runs/<build>/` for details. The
 `good/../out/verified.json` records all pins and the tested app digest.
 Keep sufficient space for Xcode intermediates and retained archives.
 
+The scheduler records the reserved number in `attemptedBuild` even when
+`build` still points to the last verified release. Before running a candidate,
+it checks the staged payload with the release privacy policy. The archive and
+export are checked independently.
+
+Errors or held releases leave a private `attention.json` alongside the status.
+It records when the issue began and how many consecutive runs need attention.
+The local notification adds a sound from the second run. A failed notification
+command is recorded in both files and in `error.log`. macOS may silence a
+successful command. A clean run clears the alert. A poll with `--check` leaves
+it alone. A repair stopped by the Codex usage limit stays quarantined for review.
+
 A failed engine gets one clean retry. Two matching build or runtime failures
 quarantine that revision for the installed commit in `quarantine.json`. The
 other engines can still advance. A newer release or reviewed fix on a new

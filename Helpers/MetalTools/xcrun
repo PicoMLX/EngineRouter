@@ -1,0 +1,12 @@
+#!/bin/bash
+# The sandbox cannot write the user's shared Clang cache. Only redirect
+# Metal compilation. Forward all other SDK lookups and link jobs unchanged.
+set -eu
+if [[ ${1:-} == -sdk && ${2:-} == macosx && ${3:-} == metal ]]; then
+    for arg in "$@"; do
+        if [[ $arg == -c || $arg == -E ]]; then
+            exec /usr/bin/xcrun "$@" "-fmodules-cache-path=$PICO_METAL_CACHE"
+        fi
+    done
+fi
+exec /usr/bin/xcrun "$@"
