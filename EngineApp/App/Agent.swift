@@ -55,15 +55,12 @@ enum Agent {
             let settings = (try? LibrarySettings.read()) ?? LibrarySettings()
             let engines = await Task.detached {
                 EngineRecord.read().map { description in
-                    let selection = settings.folders[description.name]
-                    let root = selection?.models.flatMap { try? LibraryAccess($0) }
-                    let cache = selection?.cache.flatMap { try? LibraryAccess($0) }
-                    let entries = root.map { LibraryEntry.scan($0.url, cache: cache?.url, engine: description) } ?? []
+                    let library = EngineLibrary(selection: settings.folders[description.name], engine: description)
                     let worker = ProcessEngine(description) {
                         try Engines.startWorker(description.name, version: version, record: record,
-                                                folders: [root?.url, cache?.url].compactMap { $0 })
+                                                folders: [library.root?.url, library.cache?.url].compactMap { $0 })
                     }
-                    return CompanionEngine(worker: worker, entries: entries)
+                    return CompanionEngine(worker: worker, entries: library.entries, libraryStatus: library.status)
                 }
             }.value
             let server = EngineServer(engines: engines, version: version)

@@ -8,7 +8,12 @@ import XPC
 /// the original token protocol, including the Rust and vMLX helpers.
 public protocol LibraryEngine: InferenceEngine {
     var library: [LibraryModel] { get }
+    var libraryStatus: EngineLibraryStatus? { get }
     func resetCrashCount(of model: EngineModel) async
+}
+
+public extension LibraryEngine {
+    var libraryStatus: EngineLibraryStatus? { nil }
 }
 
 /// Serves engines to clients in other processes, which reach them through

@@ -54,6 +54,8 @@ public func codeSigningRequirement(team: String, appStoreIdentifiers: [String] =
 public struct RemoteEngineDescription: Codable, Equatable, Sendable {
     /// Non-nil only on the companion boundary. An empty library is still ID-only.
     public var library: [LibraryModel]?
+    /// Optional for earlier companions. Preserve unknown future values on the wire.
+    public var libraryStatus: String?
     public var name: String
     public var buildInfo: EngineBuildInfo?
     public var modelSupport: EngineModelSupport?
@@ -69,6 +71,7 @@ public struct RemoteEngineDescription: Codable, Equatable, Sendable {
     /// from a record, so nothing loads the engine to list it.
     public init(_ engine: any InferenceEngine) {
         library = (engine as? any LibraryEngine)?.library
+        libraryStatus = (engine as? any LibraryEngine)?.libraryStatus?.rawValue
         name = engine.name
         buildInfo = engine.buildInfo
         modelSupport = engine.modelSupport

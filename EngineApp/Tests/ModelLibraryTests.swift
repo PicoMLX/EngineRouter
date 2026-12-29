@@ -32,6 +32,27 @@ struct ModelLibraryTests {
         }
     }
 
+    @Test func linksOnlyNavigateToAnEngine() throws {
+        let url = try #require(EngineLibraryLink.url(for: "mlx-serve"))
+        #expect(EngineLibraryLink.engine(in: url) == "mlx-serve")
+        #expect(EngineLibraryLink.url(for: "../private") == nil)
+        for invalid in ["file:///private/layr", "enginerouter://libraries/layr?file=secret",
+                        "enginerouter://libraries/layr/extra", "enginerouter://libraries/%2Ftmp"] {
+            let link = try #require(URL(string: invalid))
+            #expect(EngineLibraryLink.engine(in: link) == nil)
+        }
+    }
+
+    @Test func missingAndUnreadableFoldersHaveSeparateStates() throws {
+        let layr = description("layr")
+        #expect(EngineLibrary(selection: nil, engine: layr).status == .noFolder)
+        let data = Data(#"{"models":{"path":"/private/test","bookmark":"AA=="}}"#.utf8)
+        let invalid = try JSONDecoder().decode(LibrarySettings.Selection.self, from: data)
+        let library = EngineLibrary(selection: invalid, engine: layr)
+        #expect(library.status == .folderUnavailable)
+        #expect(library.entries.isEmpty)
+    }
+
     @Test func snapshotUsesOnlyApprovedRootsAndStableIDs() throws {
         let temp = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temp) }
@@ -45,7 +66,9 @@ struct ModelLibraryTests {
         try FileManager.default.moveItem(at: file, to: target)
         try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
         let layr = description("layr")
-        #expect(LibraryEntry.scan(root, cache: nil, engine: layr).isEmpty)
+        var issue: EngineLibraryStatus?
+        #expect(LibraryEntry.scan(root, cache: nil, engine: layr, issue: &issue).isEmpty)
+        #expect(issue == .cacheUnavailable)
         let item = try #require(LibraryEntry.scan(root, cache: cache, engine: layr).first?.descriptor)
         #expect(item.displayName == "org/Qwen")
         #expect(item.contextLength == 32768)
@@ -71,11 +94,12 @@ struct ModelLibraryTests {
             Issue.record("A fabricated model reference started the worker")
             throw ChatError.incomplete
         }
-        let engine = CompanionEngine(worker: worker, entries: entries)
+        let engine = CompanionEngine(worker: worker, entries: entries, libraryStatus: .ready)
         let connection = try await RemoteEngineTests.connect(to: EngineServer(engines: [engine], version: "test"))
         defer { connection.disconnect() }
         let remote = try #require(connection.engines.first)
         #expect(remote.library == [entry.descriptor])
+        #expect(remote.libraryStatus == .ready)
         let forged = EngineModel(id: entry.descriptor.id, directory: root)
         #expect(await !remote.canServe(forged))
         await #expect(throws: RemoteEngineError.self) { try await remote.open(forged) }

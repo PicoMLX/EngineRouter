@@ -158,7 +158,9 @@ xcodebuild -scheme EngineRouter-Package -destination 'platform=macOS,arch=arm64'
 ```
 
 Open the separately installed app once to register its agent. If macOS asks,
-enable it in Login Items. Choose folders in EngineRouter, then select the
+enable it in Login Items. In Pico Server, **Settings → Engines** lists each
+available engine, its model count and any missing folder access. Open an
+engine’s settings from that row, choose folders in EngineRouter, then select the
 default in Pico Server under **Settings → Models**. Pico’s downloads and
 embeddings stay on MLX. Requests can address any available engine by model ID.
 
@@ -184,7 +186,7 @@ When the app bundle is replaced, the old agent stops accepting new sessions.
 It asks subscribed clients to reconnect once idle and exits after its clients
 disconnect and their models close. The next connection starts the updated
 agent through launchd. For an older agent without this notification,
-use **Settings → Advanced → Reconnect** in Pico Server after replacing
+use **Settings → Engines → Reconnect** in Pico Server after replacing
 the app. Older clients may need a restart. Check the connected build number.
 A person who only runs the background agent needs to open the app for update
 checks. Install the first updater-enabled release manually.

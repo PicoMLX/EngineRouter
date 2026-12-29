@@ -95,52 +95,68 @@ struct AgentView: View {
     @State private var libraries = LibrarySettings()
     @State private var issue: String?
     @State private var counts: [String: Int] = [:]
+    @State private var statuses: [String: EngineLibraryStatus] = [:]
+    @State private var expanded: Set<String> = []
     @State private var choosing: String?
     @State private var cache = false
     @State private var importing = false
 
     var body: some View {
-        Form {
-            Section("Agent") {
-                LabeledContent("EngineRouter", value: AppVersion.current)
-                agentControls
-            }
-            Section("Engines") {
-                if engines.isEmpty {
-                    Text("This build carries no engines.").foregroundStyle(.secondary)
+        ScrollViewReader { scroll in
+            Form {
+                Section("Agent") {
+                    LabeledContent("EngineRouter", value: AppVersion.current)
+                    agentControls
                 }
-                ForEach(engines, id: \.name) { engine in
-                    DisclosureGroup {
-                        folder(engine.name, cache: false)
-                        if libraries.folders[engine.name]?.models != nil {
-                            folder(engine.name, cache: true)
-                            Text("Add a cache folder if this library links to files elsewhere, such as the Hugging Face cache.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    } label: {
-                        LabeledContent(Engines.title(for: engine.name)) {
-                            if let count = counts[engine.name] {
-                                Text("\(count) models")
-                            } else {
-                                Text(engine.buildInfo.map(Self.text(for:)) ?? "Choose a folder")
+                Section("Engines") {
+                    if engines.isEmpty {
+                        Text("This build carries no engines.").foregroundStyle(.secondary)
+                    }
+                    ForEach(engines, id: \.name) { engine in
+                        DisclosureGroup(isExpanded: Binding(
+                            get: { expanded.contains(engine.name) },
+                            set: { open in
+                                if open { expanded.insert(engine.name) } else { expanded.remove(engine.name) }
+                            }
+                        )) {
+                            folder(engine.name, cache: false)
+                            if libraries.folders[engine.name]?.models != nil {
+                                folder(engine.name, cache: true)
+                                Text("Add a cache folder if this library links to files elsewhere, such as the Hugging Face cache.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        } label: {
+                            LabeledContent(Engines.title(for: engine.name)) {
+                                if let count = counts[engine.name] {
+                                    Text("\(count) models")
+                                } else {
+                                    Text(engine.buildInfo.map(Self.text(for:)) ?? "Choose a folder")
+                                }
                             }
                         }
+                        .id(engine.name)
                     }
                 }
-            }
-            if !engines.isEmpty {
-                Section {
-                    Button("Rescan Libraries") { save(libraries) }
-                    Text("Choose a checkpoint or model library for each engine. Files stay in place. Pico refreshes after active requests finish.")
-                        .foregroundStyle(.secondary).font(.caption)
+                if !engines.isEmpty {
+                    Section {
+                        Button("Rescan Libraries") { save(libraries) }
+                        Text("Choose a checkpoint or model library for each engine. Files stay in place. Pico refreshes after active requests finish.")
+                            .foregroundStyle(.secondary).font(.caption)
+                    }
+                }
+                if let updates {
+                    UpdatePreferences(updates: updates)
                 }
             }
-            if let updates {
-                UpdatePreferences(updates: updates)
+            .formStyle(.grouped)
+            .frame(width: 510, height: 560)
+            .onOpenURL { url in
+                guard let name = EngineLibraryLink.engine(in: url),
+                      engines.contains(where: { $0.name == name }) else { return }
+                expanded.insert(name)
+                scroll.scrollTo(name, anchor: .center)
             }
         }
-        .formStyle(.grouped)
-        .frame(width: 510, height: 560)
         .task {
             do { libraries = try LibrarySettings.read() }
             catch { issue = error.localizedDescription }
@@ -149,17 +165,16 @@ struct AgentView: View {
             let settings = libraries
             let records = engines
             let result = await Task.detached {
-                var result: [String: Int] = [:]
+                var counts: [String: Int] = [:]
+                var statuses: [String: EngineLibraryStatus] = [:]
                 for engine in records {
-                    guard let selection = settings.folders[engine.name], let folder = selection.models else { continue }
-                    let root = try? LibraryAccess(folder)
-                    let cache = selection.cache.flatMap { try? LibraryAccess($0) }
-                    result[engine.name] = root.map { LibraryEntry.scan($0.url, cache: cache?.url, engine: engine).count } ?? 0
-                    withExtendedLifetime(cache) {}
+                    let library = EngineLibrary(selection: settings.folders[engine.name], engine: engine)
+                    statuses[engine.name] = library.status
+                    if library.status != .noFolder { counts[engine.name] = library.entries.count }
                 }
-                return result
+                return (counts, statuses)
             }.value
-            if !Task.isCancelled { counts = result }
+            if !Task.isCancelled { (counts, statuses) = result }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.folder]) { result in
             guard let choosing else { return }
@@ -218,9 +233,12 @@ struct AgentView: View {
             if let folder {
                 Text(verbatim: folder.path).lineLimit(1).truncationMode(.middle).help(folder.path)
             }
-            if !cache && counts[name] == 0 {
-                Text("No compatible models found. Check the format and access to linked files.")
-                    .foregroundStyle(.orange)
+            if cache && statuses[name] == .cacheUnavailable {
+                Text("Choose the cache folder that contains the linked files.").foregroundStyle(.orange)
+            } else if !cache && statuses[name] == .folderUnavailable {
+                Text("Can’t read the model folder. Choose it again to restore access.").foregroundStyle(.orange)
+            } else if !cache && statuses[name] == .empty {
+                Text("No compatible models found. Check the model format.").foregroundStyle(.orange)
             }
         }
     }

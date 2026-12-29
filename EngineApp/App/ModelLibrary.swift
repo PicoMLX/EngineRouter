@@ -51,6 +51,31 @@ final class LibraryAccess: Sendable {
     deinit { if scoped { url.stopAccessingSecurityScopedResource() } }
 }
 
+/// Keep both grants alive for the lifetime of the agent's worker factory.
+struct EngineLibrary: Sendable {
+    let root: LibraryAccess?
+    let cache: LibraryAccess?
+    let entries: [LibraryEntry]
+    let status: EngineLibraryStatus
+
+    init(selection: LibrarySettings.Selection?, engine: RemoteEngineDescription) {
+        root = selection?.models.flatMap { try? LibraryAccess($0) }
+        cache = selection?.cache.flatMap { try? LibraryAccess($0) }
+        guard let root else {
+            entries = []
+            status = selection?.models == nil ? .noFolder : .folderUnavailable
+            return
+        }
+        var issue: EngineLibraryStatus?
+        entries = LibraryEntry.scan(root.url, cache: cache?.url, engine: engine, issue: &issue)
+        if selection?.cache != nil && cache == nil {
+            status = .cacheUnavailable
+        } else {
+            status = issue ?? (entries.isEmpty ? .empty : .ready)
+        }
+    }
+}
+
 struct LibraryEntry: Sendable {
     let descriptor: LibraryModel
     let directory: URL
@@ -59,6 +84,12 @@ struct LibraryEntry: Sendable {
     /// Inspect metadata only. Support a checkpoint, an organization/library tree,
     /// Hugging Face snapshots and Splash's hidden .resolved assemblies.
     static func scan(_ root: URL, cache: URL?, engine: RemoteEngineDescription) -> [Self] {
+        var issue: EngineLibraryStatus?
+        return scan(root, cache: cache, engine: engine, issue: &issue)
+    }
+
+    static func scan(_ root: URL, cache: URL?, engine: RemoteEngineDescription,
+                     issue: inout EngineLibraryStatus?) -> [Self] {
         let root = root.resolvingSymlinksInPath()
         let allowed = [root, cache?.resolvingSymlinksInPath()].compactMap { $0 }
         var entries: [Self] = []
@@ -67,10 +98,13 @@ struct LibraryEntry: Sendable {
             guard remaining > 0, depth <= 4 else { return }
             remaining -= 1
             guard let files = try? FileManager.default.contentsOfDirectory(
-                at: url, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return }
+                at: url, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else {
+                if depth == 0 { issue = .folderUnavailable }
+                return
+            }
             let names = Set(files.map(\.lastPathComponent))
             if names.contains("config.json") || names.contains("model.json") || files.contains(where: { $0.pathExtension == "ckpt" }) {
-                if let entry = Self(directory: url, files: files, engine: engine, allowed: allowed) { entries.append(entry) }
+                if let entry = Self(directory: url, files: files, engine: engine, allowed: allowed, issue: &issue) { entries.append(entry) }
                 // A draft, tower or tokenizer under a checkpoint is never another model.
                 if names.contains("model.json") || files.contains(where: { ["ckpt", "safetensors", "gguf"].contains($0.pathExtension) }) { return }
             }
@@ -87,11 +121,14 @@ struct LibraryEntry: Sendable {
         return entries.sorted { ($0.descriptor.displayName, $0.descriptor.id) < ($1.descriptor.displayName, $1.descriptor.id) }
     }
 
-    private init?(directory: URL, files: [URL], engine: RemoteEngineDescription, allowed: [URL]) {
+    private init?(directory: URL, files: [URL], engine: RemoteEngineDescription, allowed: [URL],
+                  issue: inout EngineLibraryStatus?) {
         guard let support = engine.modelSupport else { return nil }
         func permitted(_ url: URL) -> Bool {
             let path = url.resolvingSymlinksInPath().path
-            return allowed.contains { path == $0.path || path.hasPrefix($0.path + "/") }
+            let granted = allowed.contains { path == $0.path || path.hasPrefix($0.path + "/") }
+            if !granted { issue = .cacheUnavailable }
+            return granted
         }
         func readable(_ file: URL) -> Bool {
             guard permitted(file), let values = try? file.resolvingSymlinksInPath().resourceValues(
@@ -193,6 +230,7 @@ struct LibraryEntry: Sendable {
 struct CompanionEngine: LibraryEngine {
     let worker: ProcessEngine
     let entries: [LibraryEntry]
+    var libraryStatus: EngineLibraryStatus?
     var name: String { worker.name }
     var buildInfo: EngineBuildInfo? { worker.buildInfo }
     var modelSupport: EngineModelSupport? { worker.modelSupport }
