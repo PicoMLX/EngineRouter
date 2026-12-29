@@ -46,6 +46,10 @@
         { "path": "com.starlingprotocol.enginerouter.agent.plist" },
       ],
     },
+    {
+      "path": "../Helpers/Layr/LayrCheckpoint.swift",
+      "target-membership": [ "EngineRouterApp/compile-sources", "EngineRouterAppTests/compile-sources" ],
+    },
     { "kind": "folder", "path": "Tests", "target-membership": [ "EngineRouterAppTests" ] },
     {
       "kind": "folder",

@@ -201,9 +201,8 @@ struct LibraryEntry: Sendable {
                 if let model = assembly?["model"] as? String, !model.isEmpty, !model.hasPrefix("/") { label = model }
             }
             if engine.name == "layr" {
-                guard text["hidden_size"] as? Int == 2048, text["num_hidden_layers"] as? Int == 40,
-                      text["num_experts"] as? Int == 256 else { return nil }
-                context = min(context ?? 32768, 32768)
+                guard LayrCheckpoint.accepts(config) else { return nil }
+                context = min(context ?? LayrCheckpoint.contextLength, LayrCheckpoint.contextLength)
             }
             let target = assembly == nil ? directory : directory.appending(path: "target")
             if engine.name == "magnitude" || assembly?["target_format"] as? String == "gguf" {

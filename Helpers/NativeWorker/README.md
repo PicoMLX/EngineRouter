@@ -31,7 +31,9 @@ The private AppleNeuralEngine interface stays in the Splash worker.
 ## Models
 
 **Layr** (`layr`, macOS 26.2+) uses the [MLXFast Qwen4 runner](https://github.com/Layr-Labs/mlxfast-qwen4-35b-a3b-engine/tree/d81696c17187e632e53166d27ad1754145d198bb).
-Use an affine Qwen4-35B-A3B checkpoint with `config.json`, safetensors
+Use an affine Qwen4-35B-A3B checkpoint with a vocabulary of 248,320 and a
+top-level `quantization` object in `config.json`. The runner requires this
+object even when `quantization_config` is present. Keep the safetensors
 shards, `tokenizer.json` and `tokenizer_config.json` at the root. The
 `mlx-community/Qwen4-35B-A3B-oQ4e-mtp` checkpoint may need the matching
 Hugging Face files from the original model's `tokenizer-compat/`. Include the

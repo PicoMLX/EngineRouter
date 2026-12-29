@@ -17,7 +17,7 @@ struct ModelLibraryTests {
         }
         try put("config.json", """
             {"model_type":"qwen4_moe","quantization":{"mode":"affine"},"text_config":{
-              "hidden_size":2048,"num_hidden_layers":40,"num_experts":256,"max_position_embeddings":131072}}
+              "hidden_size":2048,"num_hidden_layers":40,"num_experts":256,"vocab_size":248320,"max_position_embeddings":131072}}
             """)
         let prefix = assembly ? "tokenizer/" : ""
         try put(prefix + "tokenizer.json")
@@ -30,6 +30,36 @@ struct ModelLibraryTests {
         } else {
             try put("model.safetensors")
         }
+    }
+
+    @Test func layrRequiresRunnerVocabularyAndTopLevelQuantization() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try fixture(root)
+        let layr = description("layr")
+        let configURL = root.appending(path: "config.json")
+        let affine = ["mode": "affine"]
+        let text: [String: Any] = [
+            "hidden_size": 2048, "num_hidden_layers": 40, "num_experts": 256, "vocab_size": 248_320,
+        ]
+        func advertised(_ fields: [String: Any]) throws -> Bool {
+            var config = fields
+            config["model_type"] = "qwen4_moe"
+            try JSONSerialization.data(withJSONObject: config).write(to: configURL)
+            return !LibraryEntry.scan(root, cache: nil, engine: layr).isEmpty
+        }
+
+        #expect(try advertised(["text_config": text, "quantization": affine]))
+        var flat = text
+        flat["quantization"] = ["bits": 4]
+        #expect(try advertised(flat))
+        var invalid = text
+        invalid.removeValue(forKey: "vocab_size")
+        #expect(try !advertised(["text_config": invalid, "quantization": affine]))
+        invalid["vocab_size"] = 248_321
+        #expect(try !advertised(["text_config": invalid, "quantization": affine]))
+        #expect(try !advertised(["text_config": text, "quantization_config": affine]))
+        #expect(try !advertised(["text_config": text, "quantization": ["mode": "mxfp4"]]))
     }
 
     @Test func linksOnlyNavigateToAnEngine() throws {
