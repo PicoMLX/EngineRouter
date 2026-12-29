@@ -1,8 +1,8 @@
 # Experimental Layr and Splash workers
 
 These are independent text engines for the [macOS companion](../../EngineApp/README.md).
-Each serves the EngineRouter token protocol over inherited pipes. Pico handles
-chat formatting and tool calls. The companion closes each worker with its model.
+Each serves the EngineRouter token protocol over inherited pipes. EngineRouter handles
+chat formatting and parsing. Pico authorizes and runs tools. The companion closes each worker with its model.
 Both workers serve one generation at a time. They report load estimates, with
 no hard per-model memory limit. Neither downloads models.
 
@@ -35,7 +35,7 @@ Use an affine Qwen4-35B-A3B checkpoint with `config.json`, safetensors
 shards, `tokenizer.json` and `tokenizer_config.json` at the root. The
 `mlx-community/Qwen4-35B-A3B-oQ4e-mtp` checkpoint may need the matching
 Hugging Face files from the original model's `tokenizer-compat/`. Include the
-chat template for Pico. The runner detects embedded MTP weights and enables
+chat template for EngineRouter. The runner detects embedded MTP weights and enables
 exact verification with up to three draft tokens. Otherwise it runs serial
 decode. The worker reserves 2 GiB for paged KV and caps the combined prompt
 and reply at 32,768 tokens. Its MLX and Metal sources are isolated from
@@ -44,15 +44,15 @@ files cannot satisfy the companion's tokenizer contract.
 
 **Splash** (`splash`, macOS 26.4+, M3 or newer) needs a supported target and
 its matching [DFlash2 draft](https://github.com/incoai/splash/blob/0f6074d4fb75d46f692ba410fe993916ae7b6cec/install/families.py).
-For Pico, use the regular MLX folder layout above and put the draft's
+For a standalone checkpoint, use the regular MLX folder layout above and put the draft's
 `config.json` and safetensors in a child directory called `draft/`. For
 Qwen4-35B-A3B the draft is `incoai/Qwen4-35B-A3B-DFlash2`. The worker
 creates a temporary directory of links so the original shards stay in
 place. All files must be accessible to the signed companion. EngineRouter
 also accepts an installed Splash assembly with `model.json`, `config.json`,
-`target/` (MLX or GGUF), `draft/` and `tokenizer/`. Pico's catalog and
-chat formatting still need the target metadata and tokenizer at the root.
-The worker reports Splash's native stop tokens. Pico checks them against
+`target/` (MLX or GGUF), `draft/` and `tokenizer/`. Choose the assembly or its parent in EngineRouter. Add a linked cache
+folder for symlinks to files outside that folder.
+The worker reports Splash's native stop tokens. EngineRouter checks them against
 the model's chat configuration. Disk prefix caching is disabled.
 
 Splash starts with `--ane on`. Its runtime decides whether sharing a long

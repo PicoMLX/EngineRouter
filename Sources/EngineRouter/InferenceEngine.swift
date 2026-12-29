@@ -7,6 +7,20 @@ public struct EngineModel: Codable, Sendable, Hashable {
     /// The directory holding the model's files, in whatever format its engine reads.
     public var directory: URL
 
+    private enum CodingKeys: CodingKey { case id, directory }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        directory = try fields.decodeIfPresent(URL.self, forKey: .directory) ?? LibraryModel.location
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(id, forKey: .id)
+        if directory != LibraryModel.location { try fields.encode(directory, forKey: .directory) }
+    }
+
     public init(id: String, directory: URL) {
         self.id = id
         self.directory = directory

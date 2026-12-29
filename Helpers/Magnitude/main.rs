@@ -273,7 +273,48 @@ impl Server {
     }
 }
 
+// Same private launch prefix as WorkerAccess.swift. The CFURL references
+// own their implicit extensions for the lifetime of this short-lived process.
+fn receive_folders() -> io::Result<()> {
+    use std::ffi::c_void;
+    type Ref = *const c_void;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFDataCreate(allocator: Ref, bytes: *const u8, length: isize) -> Ref;
+        fn CFURLCreateByResolvingBookmarkData(
+            allocator: Ref, data: Ref, options: usize, relative: Ref, keys: Ref,
+            stale: *mut u8, error: *mut Ref,
+        ) -> Ref;
+        fn CFRelease(value: Ref);
+    }
+    let Ok(value) = std::env::var("ENGINE_ROUTER_FOLDER_COUNT") else { return Ok(()) };
+    let count = match value.as_str() {
+        "1" => 1, "2" => 2, _ => return Err(io::Error::other("invalid folder count")),
+    };
+    let mut input = io::stdin().lock();
+    for _ in 0..count {
+        let mut prefix = [0; 4];
+        input.read_exact(&mut prefix)?;
+        let size = u32::from_be_bytes(prefix) as usize;
+        if !(1..=1 << 20).contains(&size) { return Err(io::Error::other("invalid bookmark size")); }
+        let mut bytes = vec![0; size];
+        input.read_exact(&mut bytes)?;
+        let null = std::ptr::null();
+        unsafe {
+            let data = CFDataCreate(null, bytes.as_ptr(), size as isize);
+            if data.is_null() { return Err(io::Error::other("missing bookmark")); }
+            let url = CFURLCreateByResolvingBookmarkData(
+                null, data, 1 << 8, null, null, &mut 0, std::ptr::null_mut(),
+            );
+            CFRelease(data);
+            if url.is_null() { return Err(io::Error::other("cannot access model library")); }
+        }
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
+    receive_folders()?;
     magnitude_executor::main("enginerouter-magnitude", || {
         match std::env::args().nth(1).as_deref() {
             Some("--prepare-worker") => {

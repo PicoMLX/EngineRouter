@@ -63,7 +63,7 @@ public struct ProcessEngine: InferenceEngine {
     /// Lets the engine open `model` again after it stopped with
     /// ``RemoteEngineError/stoppedAfterCrashes(_:)``. Its next open, or the
     /// next request on it, opens it in a new process.
-    func resetCrashCount(of model: EngineModel) async {
+    public func resetCrashCount(of model: EngineModel) async {
         await runner.resetCrashCount(of: model)
     }
 

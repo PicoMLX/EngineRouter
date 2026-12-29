@@ -34,11 +34,11 @@ RESOURCE_LINKS = (
 DEPENDENCIES = (
     "Resources/mlx.metallib",
     "Helpers/libswiftCompatibilitySpan.dylib",
-    "Resources/mlx-swift_Cmlx.bundle/Contents/Info.plist",
-    "Resources/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib",
-    "Resources/mlx-swift_VMLXHub.bundle/Contents/Info.plist",
-    "Resources/mlx-swift_VMLXHub.bundle/Contents/Resources/gpt2_tokenizer_config.json",
-    "Resources/mlx-swift_VMLXHub.bundle/Contents/Resources/t5_tokenizer_config.json",
+    "Resources/VMLX/mlx-swift_Cmlx.bundle/Contents/Info.plist",
+    "Resources/VMLX/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib",
+    "Resources/VMLX/mlx-swift_VMLXHub.bundle/Contents/Info.plist",
+    "Resources/VMLX/mlx-swift_VMLXHub.bundle/Contents/Resources/gpt2_tokenizer_config.json",
+    "Resources/VMLX/mlx-swift_VMLXHub.bundle/Contents/Resources/t5_tokenizer_config.json",
 )
 NOTICES = Path(__file__).with_name("release-notices.txt")
 
@@ -108,9 +108,10 @@ def check_bundle(app):
                     raise ValueError(f"Expected {revision} in {relative}")
     for relative in RESOURCE_LINKS:
         link = contents / relative
-        if not link.is_symlink() or os.readlink(link) != "../Resources/" + link.name:
+        destination = "Resources/VMLX/" if link.suffix == ".bundle" else "Resources/"
+        if not link.is_symlink() or os.readlink(link) != "../" + destination + link.name:
             raise ValueError(f"Invalid bundled resource link {relative}")
-        if link.suffix == ".bundle" and os.path.lexists(contents / "Resources" / link.name / "Contents/_CodeSignature"):
+        if link.suffix == ".bundle" and os.path.lexists(contents / destination / link.name / "Contents/_CodeSignature"):
             raise ValueError(f"Unexpected signature on resource bundle {relative}")
     for dependency in DEPENDENCIES:
         required(dependency)

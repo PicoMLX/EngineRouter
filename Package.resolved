@@ -16,7 +16,7 @@
       "location" : "https://github.com/PicoMLX/mlx-swift",
       "state" : {
         "branch" : "pico/integration",
-        "revision" : "691eea0f9ca08affc4290d94ff061fea6d0f018b"
+        "revision" : "4d91f2ae06807e51fed236acfc4b252cd1b00b3b"
       }
     },
     {
@@ -25,7 +25,7 @@
       "location" : "https://github.com/PicoMLX/mlx-swift-lm",
       "state" : {
         "branch" : "pico/integration",
-        "revision" : "e022a6f57e12fbbc21819e1facff14105403e828"
+        "revision" : "974fd2b5ab2992b8c9958757d992092c2a7d0f08"
       }
     },
     {

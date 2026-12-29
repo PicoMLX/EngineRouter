@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import Combine
 import EngineRouter
 import EngineRouterRemote
@@ -91,6 +92,12 @@ struct AgentView: View {
     let registration: AgentRegistration
     @Environment(\.scenePhase) private var phase
     private let engines = EngineRecord.read()
+    @State private var libraries = LibrarySettings()
+    @State private var issue: String?
+    @State private var counts: [String: Int] = [:]
+    @State private var choosing: String?
+    @State private var cache = false
+    @State private var importing = false
 
     var body: some View {
         Form {
@@ -103,7 +110,29 @@ struct AgentView: View {
                     Text("This build carries no engines.").foregroundStyle(.secondary)
                 }
                 ForEach(engines, id: \.name) { engine in
-                    LabeledContent(Engines.title(for: engine.name), value: engine.buildInfo.map(Self.text(for:)) ?? "")
+                    DisclosureGroup {
+                        folder(engine.name, cache: false)
+                        if libraries.folders[engine.name]?.models != nil {
+                            folder(engine.name, cache: true)
+                            Text("Add a cache folder if this library links to files elsewhere, such as the Hugging Face cache.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } label: {
+                        LabeledContent(Engines.title(for: engine.name)) {
+                            if let count = counts[engine.name] {
+                                Text("\(count) models")
+                            } else {
+                                Text(engine.buildInfo.map(Self.text(for:)) ?? "Choose a folder")
+                            }
+                        }
+                    }
+                }
+            }
+            if !engines.isEmpty {
+                Section {
+                    Button("Rescan Libraries") { save(libraries) }
+                    Text("Choose a checkpoint or model library for each engine. Files stay in place. Pico refreshes after active requests finish.")
+                        .foregroundStyle(.secondary).font(.caption)
                 }
             }
             if let updates {
@@ -111,7 +140,43 @@ struct AgentView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 440)
+        .frame(width: 510, height: 560)
+        .task {
+            do { libraries = try LibrarySettings.read() }
+            catch { issue = error.localizedDescription }
+        }
+        .task(id: libraries.revision) {
+            let settings = libraries
+            let records = engines
+            let result = await Task.detached {
+                var result: [String: Int] = [:]
+                for engine in records {
+                    guard let selection = settings.folders[engine.name], let folder = selection.models else { continue }
+                    let root = try? LibraryAccess(folder)
+                    let cache = selection.cache.flatMap { try? LibraryAccess($0) }
+                    result[engine.name] = root.map { LibraryEntry.scan($0.url, cache: cache?.url, engine: engine).count } ?? 0
+                    withExtendedLifetime(cache) {}
+                }
+                return result
+            }.value
+            if !Task.isCancelled { counts = result }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.folder]) { result in
+            guard let choosing else { return }
+            do {
+                let url = try result.get()
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                var copy = libraries
+                let folder = try LibrarySettings.Folder(url)
+                if cache { copy.folders[choosing, default: .init()].cache = folder }
+                else { copy.folders[choosing, default: .init()].models = folder }
+                save(copy)
+            } catch { issue = error.localizedDescription }
+        }
+        .alert("Couldn’t set the model folder", isPresented: Binding(
+            get: { issue != nil }, set: { if !$0 { issue = nil } }
+        )) { Button("OK") { issue = nil } } message: { Text(issue ?? "") }
         .task { await registration.check() }
         .onChange(of: phase) { _, phase in
             if phase == .active, registration.state == .approval || registration.state == .ready {
@@ -120,6 +185,43 @@ struct AgentView: View {
         }
         .task(id: registration.state == .busy) {
             await registration.retryWhileBusy()
+        }
+    }
+
+    private func save(_ settings: LibrarySettings) {
+        var copy = settings
+        copy.revision = UUID()
+        do {
+            try copy.save()
+            libraries = copy
+        } catch { issue = error.localizedDescription }
+    }
+
+    private func folder(_ name: String, cache: Bool) -> some View {
+        let folder = cache ? libraries.folders[name]?.cache : libraries.folders[name]?.models
+        return LabeledContent {
+            Button("Choose…") {
+                choosing = name
+                self.cache = cache
+                importing = true
+            }
+            if folder != nil {
+                Button("Remove") {
+                    var copy = libraries
+                    if cache { copy.folders[name]?.cache = nil }
+                    else { copy.folders[name] = nil }
+                    save(copy)
+                }
+            }
+        } label: {
+            Text(cache ? "Linked cache" : "Models")
+            if let folder {
+                Text(verbatim: folder.path).lineLimit(1).truncationMode(.middle).help(folder.path)
+            }
+            if !cache && counts[name] == 0 {
+                Text("No compatible models found. Check the format and access to linked files.")
+                    .foregroundStyle(.orange)
+            }
         }
     }
 

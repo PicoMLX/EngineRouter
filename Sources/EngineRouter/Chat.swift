@@ -33,10 +33,34 @@ public struct ChatRequest: Codable, Sendable, Equatable {
     public var temperature: Float?
     /// `nil` is the engine's default.
     public var topP: Float?
+    /// Samples from the `topK` likeliest tokens; `nil` or `0` doesn't limit them.
+    public var topK: Int?
+    /// Leaves out tokens less likely than `minP` times the likeliest; `nil` or `0` leaves none out.
+    public var minP: Float?
+    /// Divides the likelihood of the tokens among the latest `repetitionContextSize` of the prompt and the reply;
+    /// `nil` or `1` leaves it.
+    public var repetitionPenalty: Float?
+    /// How many of the latest tokens the repetition penalty reads, as mlx-lm's `repetition_context_size`.
+    public var repetitionContextSize: Int?
+    /// Subtracted once from each token among the latest `presenceContextSize`; `nil` or `0` subtracts nothing.
+    public var presencePenalty: Float?
+    /// How many of the latest tokens the presence penalty reads.
+    public var presenceContextSize: Int?
+    /// Subtracted from a token once for each time it is among the latest `frequencyContextSize`; `nil` or `0`
+    /// subtracts nothing.
+    public var frequencyPenalty: Float?
+    /// How many of the latest tokens the frequency penalty reads.
+    public var frequencyContextSize: Int?
+    /// A sample with the same seed and request repeats; `nil` samples afresh.
+    public var seed: UInt64?
+    public var unavoidableReasoningTokens: Int?
 
     public init(
         messages: [ChatMessage], tools: [ChatTool] = [], toolChoice: ChatToolChoice = .auto, reasoning: Bool? = nil,
-        reasoningEffort: String? = nil, maxTokens: Int? = nil, temperature: Float? = nil, topP: Float? = nil
+        reasoningEffort: String? = nil, maxTokens: Int? = nil, temperature: Float? = nil, topP: Float? = nil,
+        topK: Int? = nil, minP: Float? = nil, repetitionPenalty: Float? = nil, repetitionContextSize: Int? = nil,
+        presencePenalty: Float? = nil, presenceContextSize: Int? = nil, frequencyPenalty: Float? = nil,
+        frequencyContextSize: Int? = nil, seed: UInt64? = nil, unavoidableReasoningTokens: Int? = nil
     ) {
         self.messages = messages
         self.tools = tools
@@ -46,6 +70,16 @@ public struct ChatRequest: Codable, Sendable, Equatable {
         self.maxTokens = maxTokens
         self.temperature = temperature
         self.topP = topP
+        self.topK = topK
+        self.minP = minP
+        self.repetitionPenalty = repetitionPenalty
+        self.repetitionContextSize = repetitionContextSize
+        self.presencePenalty = presencePenalty
+        self.presenceContextSize = presenceContextSize
+        self.frequencyPenalty = frequencyPenalty
+        self.frequencyContextSize = frequencyContextSize
+        self.seed = seed
+        self.unavoidableReasoningTokens = unavoidableReasoningTokens
     }
 }
 
@@ -62,16 +96,18 @@ public struct ChatMessage: Codable, Sendable, Equatable {
     public var toolCalls: [ChatToolCall]
     /// The call a tool message answers.
     public var toolCallID: String?
+    public var toolName: String?
 
     public init(
         role: Role, content: String, reasoning: String? = nil, toolCalls: [ChatToolCall] = [],
-        toolCallID: String? = nil
+        toolCallID: String? = nil, toolName: String? = nil
     ) {
         self.role = role
         self.content = content
         self.reasoning = reasoning
         self.toolCalls = toolCalls
         self.toolCallID = toolCallID
+        self.toolName = toolName
     }
 }
 
@@ -80,6 +116,8 @@ public struct ChatTool: Codable, Sendable, Equatable {
     public var name: String
     public var description: String?
     /// The JSON schema of the function's arguments, as JSON text.
+    /// Preserve additional schema fields such as a DSML tool namespace.
+    public var schema: String?
     public var parameters: String?
 
     public init(name: String, description: String? = nil, parameters: String? = nil) {
@@ -217,6 +255,7 @@ private extension ChatMessage {
             // A turn of only tool calls has no text.
             if content.isEmpty { object["content"] = NSNull() }
         }
+        if let toolName { object["name"] = toolName }
         if let toolCallID { object["tool_call_id"] = toolCallID }
         return object
     }
