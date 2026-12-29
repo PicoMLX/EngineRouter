@@ -188,9 +188,9 @@ actor ProcessRunner {
 
     private let engine: String
     private let isExclusive: Bool
-    /// Magnitude's native allocator can retain buffers after model close.
+    /// Native allocators can retain buffers after model close.
     /// End that process before returning its memory to the host's ledger.
-    private var retireOnClose: Bool { engine == "magnitude" }
+    private var retireOnClose: Bool { ["magnitude", "layr", "splash"].contains(engine) }
     private var exclusiveOpening: String?
     private var inspections = 0
     private var inspectionsFinished: ExitSignal?

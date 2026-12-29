@@ -81,3 +81,44 @@ if [ -n "${VMLX_HELPER:-}" ]; then
 else
     rm -f "$helpers/enginerouter-vmlx-helper" "$helpers/libswiftCompatibilitySpan.dylib"
 fi
+
+# The two Swift workers use the same tokenizer pins. Layr's MLX must
+# find its own shaders beside the worker, independent of MLX Serve's.
+mkdir -p "$helpers"
+for file in mlx.metallib splash.metallib host-step.metallib mlx-swift-lm_MLXLMCommon.bundle \
+            swift-transformers_Hub.bundle swift-crypto_Crypto.bundle; do
+    rm -f "$helpers/$file"
+done
+rm -rf "$resources/Layr" "$resources/Splash" "$resources/Tokenizers"
+
+embed_assets() {
+    base=$1
+    folder=$2
+    shift 2
+    mkdir -p "$resources/$folder"
+    for file in "$@"; do
+        cp -RX "$base/$file" "$resources/$folder/"
+        ln -s "../Resources/$folder/$file" "$helpers/$file"
+    done
+}
+
+if [ -n "${LAYR_WORKER:-}" ]; then
+    embed_signed "$LAYR_WORKER" "$helpers/enginerouter-layr" --options runtime
+    embed_assets "$(dirname "$LAYR_WORKER")" Layr mlx.metallib mlx-swift-lm_MLXLMCommon.bundle
+    cp -R "$(dirname "$LAYR_WORKER")/Layr-Licenses" "$resources/Layr/"
+else
+    rm -f "$helpers/enginerouter-layr"
+fi
+
+if [ -n "${SPLASH_WORKER:-}" ]; then
+    embed_signed "$SPLASH_WORKER" "$helpers/enginerouter-splash" --options runtime
+    embed_assets "$(dirname "$SPLASH_WORKER")" Splash splash.metallib host-step.metallib
+    cp -R "$(dirname "$SPLASH_WORKER")/Splash-Licenses" "$resources/Splash/"
+else
+    rm -f "$helpers/enginerouter-splash"
+fi
+
+tokenizer_worker="${LAYR_WORKER:-${SPLASH_WORKER:-}}"
+if [ -n "$tokenizer_worker" ]; then
+    embed_assets "$(dirname "$tokenizer_worker")" Tokenizers swift-transformers_Hub.bundle swift-crypto_Crypto.bundle
+fi

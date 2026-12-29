@@ -6,6 +6,7 @@ import EngineRouterRemote
 import EngineRouterTensorFold
 import EngineRouterVMLX
 import Foundation
+import Metal
 import os
 
 /// Only these fixed paths in the signed companion can supply an engine.
@@ -14,6 +15,8 @@ enum Engines {
         case mlxServe = "mlx-serve"
         case tensorFold = "tensorfold"
         case magnitude
+        case layr
+        case splash
         case vmlx
         case localCode = "local-code"
 
@@ -21,7 +24,7 @@ enum Engines {
         // bundled on the build Mac must not appear on an older client.
         var supportedHere: Bool {
             switch self {
-            case .mlxServe:
+            case .mlxServe, .layr:
                 if #available(macOS 26.2, *) { return true }
                 return false
             case .tensorFold:
@@ -29,6 +32,9 @@ enum Engines {
                 return false
             case .localCode:
                 if #available(macOS 27, *) { return true }
+                return false
+            case .splash:
+                if #available(macOS 26.4, *) { return MTLCreateSystemDefaultDevice()?.supportsFamily(.apple9) == true }
                 return false
             case .magnitude, .vmlx: return true
             }
@@ -38,13 +44,14 @@ enum Engines {
             switch self {
             case .mlxServe: Bundle.main.privateFrameworksURL!.appending(path: "libPicoMlxServe.dylib")
             case .tensorFold: Bundle.main.privateFrameworksURL!.appending(path: "libPicoTensorFold.dylib")
-            case .magnitude: Bundle.main.bundleURL.appending(path: "Contents/Helpers/enginerouter-magnitude")
+            case .magnitude, .layr, .splash:
+                Bundle.main.bundleURL.appending(path: "Contents/Helpers/enginerouter-\(rawValue)")
             case .vmlx: Bundle.main.bundleURL.appending(path: "Contents/Helpers/enginerouter-vmlx-helper")
             case .localCode: Bundle.main.privateFrameworksURL!.appending(path: "PicoLocalCodeNative.dylib")
             }
         }
 
-        /// Magnitude speaks the same protocol itself. Replace this process
+        /// These workers speak the same protocol themselves. Replace this process
         /// before redirecting stdout so the agent's pipes, PID, crash tracking
         /// and cancellation all refer to the actual worker.
         func start(describe: Bool) async throws -> any InferenceEngine {
@@ -62,11 +69,13 @@ enum Engines {
                     throw TensorFoldError.library("Rebuild TensorFold with the companion's model and stop-token support.")
                 }
                 return engine
-            case .magnitude:
+            case .magnitude, .layr, .splash:
                 let path = url.path
-                let cache = URL.cachesDirectory.appending(path: "EngineRouter/Magnitude")
-                guard setenv("PICO_MAGNITUDE_CACHE", cache.path, 1) == 0 else {
-                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                if self == .magnitude {
+                    let cache = URL.cachesDirectory.appending(path: "EngineRouter/Magnitude")
+                    guard setenv("PICO_MAGNITUDE_CACHE", cache.path, 1) == 0 else {
+                        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                    }
                 }
                 let arguments = [strdup(path), strdup(describe ? "--describe-engine" : "--serve-engine"), nil]
                 defer { arguments.forEach { free($0) } }
@@ -90,6 +99,8 @@ enum Engines {
         switch Kind(rawValue: name) {
         case .tensorFold: "TensorFold"
         case .magnitude: "Magnitude"
+        case .layr: "Layr MLXFast"
+        case .splash: "Splash"
         case .vmlx: "vMLX"
         case .localCode: "Local Code"
         case .mlxServe, nil: name
@@ -182,6 +193,11 @@ enum Engines {
 
     private static func make(_ name: String, describe: Bool) async throws -> any InferenceEngine {
         guard let kind = Kind(rawValue: name) else { throw EngineAppError.unknownEngine(name) }
+        // A build Mac can package Splash for a newer GPU. Describing the
+        // worker only reads metadata. Keep the hardware check for serving.
+        if describe, kind == .splash, #available(macOS 26.4, *) {
+            return try await kind.start(describe: true)
+        }
         guard kind.supportedHere else { throw EngineAppError.unsupported(name) }
         return try await kind.start(describe: describe)
     }
@@ -190,7 +206,10 @@ enum Engines {
     /// library prints goes to standard error instead, so it can't break the
     /// answers' framing.
     private static func answersOnly(for name: String) -> FileHandle {
-        if Kind(rawValue: name) == .magnitude { return .standardOutput }
+        switch Kind(rawValue: name) {
+        case .magnitude, .layr, .splash: return .standardOutput
+        default: break
+        }
         let answers = FileHandle(fileDescriptor: dup(STDOUT_FILENO), closeOnDealloc: true)
         dup2(STDERR_FILENO, STDOUT_FILENO)
         return answers
@@ -275,6 +294,7 @@ enum EngineAppError: Error, CustomStringConvertible {
         switch self {
         case .updated: "EngineRouter was updated. Reconnect to load the new engines."
         case .unknownEngine(let name): "This app has no engine named \(name)."
+        case .unsupported("splash"): "Splash needs an M3 or newer and macOS 26.4 or later."
         case .unsupported(let name): "\(Engines.title(for: name)) needs a newer version of macOS."
         case .notDescribed(let name): "\(name) didn't describe itself; its library may not have loaded."
         }
