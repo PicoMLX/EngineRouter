@@ -20,6 +20,13 @@ Helpers/Magnitude/build.sh "$out"
 python3 Helpers/Magnitude/test_worker.py "$out/enginerouter-magnitude"
 ```
 
+The build checks the preparation child with zero, one and two folder grants.
+The parent creates new implicit bookmarks from its resolved library and cache
+URLs. Magnitude writes these to the child's private stdin before the native
+handshake. Only the count goes in the environment. The test sends a mismatched
+build ID so the child replies and exits before opening a checkpoint. The test
+binary stays in the build directory.
+
 Set `MAGNITUDE_WORKER` to the resulting executable's absolute path when
 building the companion. Keep `Magnitude-LICENSE.txt` beside that file.
 The build embeds and signs the worker, copies the license and asks the
