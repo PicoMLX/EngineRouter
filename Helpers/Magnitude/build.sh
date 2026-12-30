@@ -37,6 +37,10 @@ mkdir -p "$destination"
 for file in main.rs inference.rs; do
     cmp -s "$here/$file" "$destination/$file" || cp "$here/$file" "$destination/"
 done
+# Keep the handshake probe out of the distributed helper.
+probe=engine/src/bin/enginerouter-prepare-test
+mkdir -p "$probe"
+cmp -s "$here/test_prepare.rs" "$probe/main.rs" || cp "$here/test_prepare.rs" "$probe/main.rs"
 export CARGO_TARGET_DIR="$out/build"
 export CARGO_HOME="$out/cargo"
 # Rust panic locations, generated kernels and C++ templates can embed the
@@ -50,8 +54,9 @@ export CC_SHELL_ESCAPED_FLAGS=1
 printf -v prefix_map '%q' "-ffile-prefix-map=$out=/build"
 export CFLAGS="${CFLAGS:+$CFLAGS }$prefix_map"
 export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$prefix_map"
-cargo build --locked --release -p magnitude-engine --bin enginerouter-magnitude
+cargo build --locked --release -p magnitude-engine --bin enginerouter-magnitude --bin enginerouter-prepare-test
 worker="$CARGO_TARGET_DIR/release/enginerouter-magnitude"
+python3 -B "$here/test_prepare.py" "$CARGO_TARGET_DIR/release/enginerouter-prepare-test" "$worker"
 python3 -B - "$worker" "$out" <<'PYTHON'
 import mmap
 import os

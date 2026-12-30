@@ -42,6 +42,11 @@ public struct LocalCodeEngine: InferenceEngine {
         library = try LocalCodeLibrary(url: libraryURL)
     }
 
+    public static func checkpointArchitecture(in directory: URL) -> String? {
+        guard let files = ModelFiles(directory: directory) else { return nil }
+        return files.servesTokens ? "deepseek_v4_1" : "glm_5_3_flash"
+    }
+
     public func canServe(_ model: EngineModel) async -> Bool {
         guard let files = ModelFiles(directory: model.directory) else { return false }
         return files.servesTokens || (library.openAnyFamily != nil && modelSupport != nil)

@@ -10,6 +10,7 @@ revision=a996ba914e961ba552843905776cf118cfffbe6f
 export PICO_VMLX_COMPANION_REVISION="$revision"
 mkdir "$build/helper"
 cp -R "$here/Package.swift" "$here/Package.resolved" "$here/Sources" "$build/helper/"
+cp "$here/../../Sources/EngineRouterRemote/WorkerAccess.swift" "$build/helper/Sources/enginerouter-vmlx-helper/"
 cd "$build/helper"
 # Keep all transitive pins from the standalone helper. Only the companion
 # uses the newer upstream checkout with the Pico patch applied below.

@@ -47,6 +47,15 @@ def check(binary, config, draft):
         assert call("canServe", **model)["bool"]["_0"], name
         size = call("loadBytes", **model)["number"]["_0"]
         assert size == (4 if name == "splash" else (2 << 30) + 2)
+        if name == "layr":
+            for field in ("vocab_size", "quantization"):
+                invalid = json.loads(config.read_bytes())
+                if field == "vocab_size":
+                    invalid.get("text_config", invalid).pop(field)
+                else:
+                    invalid["quantization_config"] = invalid.pop(field)
+                (root / "config.json").write_text(json.dumps(invalid))
+                assert "failure" in call("loadBytes", **model), field
         (root / "config.json").write_text('{"model_type":"unsupported"}')
         assert not call("canServe", **model)["bool"]["_0"]
         if name == "splash":

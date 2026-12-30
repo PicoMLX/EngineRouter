@@ -29,6 +29,7 @@
       "children": [
         { "path": "main.swift", "target-membership": [ "EngineRouterApp/compile-sources" ] },
         { "path": "Agent.swift", "target-membership": [ "EngineRouterApp/compile-sources" ] },
+        { "path": "ModelLibrary.swift", "target-membership": [ "EngineRouterApp/compile-sources", "EngineRouterAppTests/compile-sources" ] },
         { "path": "AgentRegistration.swift", "target-membership": [ "EngineRouterApp/compile-sources", "EngineRouterAppTests/compile-sources" ] },
         {
           "path": "Engines.swift",
@@ -44,6 +45,10 @@
         { "path": "Worker.entitlements" },
         { "path": "com.starlingprotocol.enginerouter.agent.plist" },
       ],
+    },
+    {
+      "path": "../Helpers/Layr/LayrCheckpoint.swift",
+      "target-membership": [ "EngineRouterApp/compile-sources", "EngineRouterAppTests/compile-sources" ],
     },
     { "kind": "folder", "path": "Tests", "target-membership": [ "EngineRouterAppTests" ] },
     {
@@ -137,6 +142,10 @@
           "build-phase": { "build-phase": "frameworks" },
         }, {
           "package": "..",
+          "product-name": "EngineRouterChat",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "..",
           "product-name": "EngineRouterRemote",
           "build-phase": { "build-phase": "frameworks" },
         }, {
@@ -203,6 +212,10 @@
         }, {
           "package": "..",
           "product-name": "EngineRouterMLXServe",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "..",
+          "product-name": "EngineRouterChat",
           "build-phase": { "build-phase": "frameworks" },
         }, {
           "package": "..",

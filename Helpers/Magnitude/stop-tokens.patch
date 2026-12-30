@@ -12,3 +12,42 @@
              || !tokenizer
                  .suppressed_tokens()
                  .is_subset(&options.suppressed_tokens)
+--- a/engine/src/worker/preparation.rs
++++ b/engine/src/worker/preparation.rs
+@@ -344,4 +344,8 @@
+ pub type ChildTransport = FramedTransport<BufReader<File>, File, WorkerMessage, HostMessage>;
+
++/// Optional private launch prefix for EngineRouter's preparation children.
++/// Install once before serving requests. Never include grants in Command or diagnostics.
++pub static CHILD_PREFIX: std::sync::OnceLock<(usize, Vec<u8>)> = std::sync::OnceLock::new();
++
+ /// Start `command` as a worker process speaking the worker protocol over its
+ /// stdin and a dedicated inherited IPC write pipe, with its stdout redirected
+@@ -394,9 +398,17 @@
+     let SpawnedWorkerChild {
+         process,
+-        stdin,
++        mut stdin,
+         ipc_read,
+         stderr,
+     } = spawn_worker_child(command, diagnostics)
+         .map_err(|error| lost(format!("starting {program}: {error}")))?;
++    if let Some((_, prefix)) = CHILD_PREFIX.get() {
++        use std::io::Write;
++        if let Err(error) = stdin.write_all(prefix) {
++            drop(stdin);
++            let _ = retire(process, WorkerReport::Unreported);
++            return Err(lost(format!("sending folder access: {error}")));
++        }
++    }
+     Ok((
+         WorkerProcess {
+--- a/engine/src/worker/mod.rs
++++ b/engine/src/worker/mod.rs
+@@ -28,5 +28,5 @@
+ pub use preparation::{
+     load_prepared, observe_worker_process, prepare, run_priced, start_worker_process,
+-    ChildTransport, Preparation, PricedError, PricedFailure, SettleProgress, WorkerEnd,
++    CHILD_PREFIX, ChildTransport, Preparation, PricedError, PricedFailure, SettleProgress, WorkerEnd,
+     WorkerProcess, WorkerReport,
+ };

@@ -52,6 +52,10 @@ public func codeSigningRequirement(team: String, appStoreIdentifiers: [String] =
 
 /// What a server says about one of its engines, when a client connects.
 public struct RemoteEngineDescription: Codable, Equatable, Sendable {
+    /// Non-nil only on the companion boundary. An empty library is still ID-only.
+    public var library: [LibraryModel]?
+    /// Optional for earlier companions. Preserve unknown future values on the wire.
+    public var libraryStatus: String?
     public var name: String
     public var buildInfo: EngineBuildInfo?
     public var modelSupport: EngineModelSupport?
@@ -66,6 +70,8 @@ public struct RemoteEngineDescription: Codable, Equatable, Sendable {
     /// What `engine` reports about itself. A ``ProcessEngine`` takes this
     /// from a record, so nothing loads the engine to list it.
     public init(_ engine: any InferenceEngine) {
+        library = (engine as? any LibraryEngine)?.library
+        libraryStatus = (engine as? any LibraryEngine)?.libraryStatus?.rawValue
         name = engine.name
         buildInfo = engine.buildInfo
         modelSupport = engine.modelSupport
@@ -125,6 +131,7 @@ struct RemoteRequest: Codable, Equatable, Sendable {
     var call: Call
     /// On hello only. Version 1 peers can ignore the extra JSON key.
     var observeUpdates: Bool?
+    var supportsLibraries: Bool?
     /// A registration check from the windowed app. Old agents ignore
     /// this key and answer with a normal greeting, or report a busy app.
     var registration: Registration?

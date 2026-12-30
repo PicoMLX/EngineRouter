@@ -7,6 +7,7 @@ import Dispatch
 // parent dies, waiting for a pending load on EOF could leave an orphan
 // holding weights while the replacement starts. Observe the parent
 // independently of stdin, the server actor and MLX.
+let grants = try WorkerAccess.receive()
 let parentPID = getppid()
 guard parentPID > 1 else { _exit(EXIT_FAILURE) }
 let parentExit = DispatchSource.makeProcessSource(
@@ -35,6 +36,7 @@ for fd in [STDOUT_FILENO, STDERR_FILENO] { _ = fcntl(fd, F_SETNOSIGPIPE, 1) }
 let status = await VMLXHelper.serve(input: STDIN_FILENO, output: protocolFD)
 #if PICO_VMLX_COMPANION
 // Keep the source alive through pending loads and model shutdown.
+withExtendedLifetime(grants) {}
 parentExit.cancel()
 #endif
 exit(status)

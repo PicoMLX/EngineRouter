@@ -39,6 +39,7 @@ let package = Package(
             name: "EngineRouterVMLX",
             targets: ["EngineRouterVMLX"]
         ),
+        .library(name: "EngineRouterChat", targets: ["EngineRouterChat"]),
         // MLX models, run with mlx-swift-lm.
         .library(
             name: "EngineRouterMLX",
@@ -100,6 +101,22 @@ let package = Package(
             ],
         ),
         .target(
+            name: "EngineRouterChat",
+            dependencies: [
+                "EngineRouter",
+                .product(name: "MLX", package: "mlx-swift"),
+                .product(name: "MLXNN", package: "mlx-swift"),
+                .product(name: "MLXVLM", package: "mlx-swift-lm"),
+                .product(name: "MLXLLM", package: "mlx-swift-lm"),
+                .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
+                .product(name: "MLXHuggingFace", package: "mlx-swift-lm"),
+                .product(name: "Tokenizers", package: "swift-transformers"),
+            ],
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ],
+        ),
+        .target(
             name: "EngineRouterMLX",
             dependencies: [
                 "EngineRouter",
@@ -123,7 +140,7 @@ let package = Package(
         .testTarget(
             name: "EngineRouterTests",
             dependencies: [
-                "EngineRouter", "EngineRouterLocalCode", "EngineRouterMLX", "EngineRouterMLXServe",
+                "EngineRouter", "EngineRouterChat", "EngineRouterLocalCode", "EngineRouterMLX", "EngineRouterMLXServe",
                 "EngineRouterTensorFold", "EngineRouterVMLX", "EngineRouterRemote",
             ],
             swiftSettings: [

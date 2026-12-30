@@ -201,6 +201,8 @@ public struct RemoteEngines: Sendable {
 public struct RemoteEngine: InferenceEngine {
     public let name: String
     public let buildInfo: EngineBuildInfo?
+    public let library: [LibraryModel]?
+    public let libraryStatus: EngineLibraryStatus?
     public let modelSupport: EngineModelSupport?
     public let samplingSettings: Set<SamplingSetting>
     public let isExclusive: Bool
@@ -211,6 +213,8 @@ public struct RemoteEngine: InferenceEngine {
     fileprivate init(description: RemoteEngineDescription, session: RemoteSession) {
         name = description.name
         buildInfo = description.buildInfo
+        library = description.library
+        libraryStatus = description.libraryStatus.flatMap(EngineLibraryStatus.init(rawValue:))
         modelSupport = description.modelSupport
         samplingSettings = description.samplingSettings
         isExclusive = description.requiresExclusiveUse
@@ -475,7 +479,10 @@ final class RemoteConnection: Sendable {
                 return continuation.resume(throwing: RemoteEngineError.disconnected)
             }
             var request = RemoteRequest(id: id, call: call, registration: registration)
-            if case .hello = call, registration == nil { request.observeUpdates = true }
+            if case .hello = call, registration == nil {
+                request.observeUpdates = true
+                request.supportsLibraries = true
+            }
             if !writer.send(request) { fail(id, with: RemoteEngineError.disconnected) }
         }
         if let error = Self.error(in: result) { throw error }

@@ -6,7 +6,7 @@ import MLXRunners
 import Tokenizers
 
 private let kvCapacity = 2 << 30
-private let context = 32_768
+private let context = LayrCheckpoint.contextLength
 
 struct NativeEngine: InferenceEngine {
     let name = "layr"
@@ -24,11 +24,7 @@ struct NativeEngine: InferenceEngine {
         guard let config = try JSONSerialization.jsonObject(with: data) as? [String: Any],
             let type = config["model_type"] as? String, Qwen4Runner.modelTypes.contains(type)
         else { throw WorkerError("Layr needs a Qwen4 MoE checkpoint") }
-        let text = config["text_config"] as? [String: Any] ?? config
-        let quantization = config["quantization"] as? [String: Any]
-        guard text["hidden_size"] as? Int == 2048, text["num_hidden_layers"] as? Int == 40,
-            text["vocab_size"] as? Int == Qwen4Runner.vocabSize, text["num_experts"] as? Int == 256,
-            let quantization, (quantization["mode"] as? String ?? "affine") == "affine"
+        guard Qwen4Runner.vocabSize == LayrCheckpoint.vocabularySize, LayrCheckpoint.accepts(config)
         else { throw WorkerError("Layr needs an affine Qwen4-35B-A3B checkpoint") }
         return try url.weightBytes() + kvCapacity
     }

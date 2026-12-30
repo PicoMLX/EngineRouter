@@ -62,20 +62,22 @@ else
     rm -f "$helpers/enginerouter-magnitude" "$resources/Magnitude-LICENSE.txt"
 fi
 
-rm -rf "$resources/mlx-swift_Cmlx.bundle" "$resources/mlx-swift_VMLXHub.bundle"
+# The agent and vMLX use incompatible MLX shader bundles with the same name.
+rm -rf "$resources/VMLX" "$resources/mlx-swift_VMLXHub.bundle"
 rm -rf "$resources/VMLX-Licenses" "$helpers/mlx-swift_Cmlx.bundle" "$helpers/mlx-swift_VMLXHub.bundle"
 if [ -n "${VMLX_HELPER:-}" ]; then
     mkdir -p "$helpers"
     embed_signed "$VMLX_HELPER" "$helpers/enginerouter-vmlx-helper" --options runtime
     # Xcode prunes runtimes from Frameworks when only a helper uses them.
     embed_signed "$(dirname "$VMLX_HELPER")/libswiftCompatibilitySpan.dylib" "$helpers/libswiftCompatibilitySpan.dylib" --options runtime
+    mkdir -p "$resources/VMLX"
     for bundle in mlx-swift_Cmlx.bundle mlx-swift_VMLXHub.bundle; do
-        cp -RX "$(dirname "$VMLX_HELPER")/$bundle" "$resources/"
-        if [ -e "$resources/$bundle/Contents/_CodeSignature" ]; then
+        cp -RX "$(dirname "$VMLX_HELPER")/$bundle" "$resources/VMLX/"
+        if [ -e "$resources/VMLX/$bundle/Contents/_CodeSignature" ]; then
             echo "Expected an unsigned Swift resource bundle: $bundle" >&2
             exit 1
         fi
-        ln -s "../Resources/$bundle" "$helpers/$bundle"
+        ln -s "../Resources/VMLX/$bundle" "$helpers/$bundle"
     done
     cp -R "$(dirname "$VMLX_HELPER")/VMLX-Licenses" "$resources/"
 else

@@ -14,7 +14,7 @@ The shared `EngineRouterApp` scheme runs `EngineRouterAppTests` without
 launching the app or registering its agent. It includes the package tests
 in `Tests/EngineRouterTests` automatically. The two suites that import
 `EngineRouterMLX` run in the `EngineRouter-Package` job on GitHub Actions
-so the companion tests do not require Swift MLX or the Metal compiler.
+for direct MLX coverage. Install the Metal toolchain for the companion chat adapter.
 Live engine tests require their respective model and worker inputs.
 
 ## How it runs
@@ -54,10 +54,30 @@ another one crashed first waits for that one's engine processes to exit
 (`ProcessRecord`), since their models may still hold memory that Pico counts
 as taken.
 
-The app and agent have the same sandbox and app group. Helpers inherit the
-sandbox. Keep model files in Pico's shared app-group library. An external
-folder authorized by Pico's bookmark or a Hugging Face cache may be
-inaccessible to a background worker.
+## Model libraries
+
+Expand each installed engine in EngineRouter and choose a checkpoint or a
+parent folder. Use **Linked cache** for a second read-only folder containing
+symlink targets, such as the Hugging Face cache. A library can contain nested
+checkpoints, Hugging Face snapshots and Splash’s hidden `.resolved` assemblies.
+The scanner checks metadata, tokenizer files and weights against the engine’s
+advertised formats. The worker verifies the checkpoint on first use. Use
+**Rescan Libraries** after adding files or switching a snapshot. Removing a
+folder forgets the selection and leaves the files in place.
+
+The companion keeps a read-only bookmark for each selection. Its agent gives
+a worker the grants for that engine only. Rebuild all helper executables
+alongside the app because their private launch protocol now includes those
+grants. The sandbox still includes the app group for the Mach service.
+These selections provide logical separation within the existing sandbox.
+
+Pico receives an inventory of engine-qualified IDs and display metadata.
+The ID stays stable for a given engine and resolved checkpoint path. Moving
+the checkpoint gives it a new ID. A refresh drains active requests and
+reconnects Pico. The agent wraps token workers in `EngineRouterChat` and
+uses native chat where available. The agent reads the template and tokenizer
+without loading a second set of weights. Pico retains tool authorization
+and execution, conversation state and memory admission.
 
 ## Engines
 
@@ -138,9 +158,11 @@ xcodebuild -scheme EngineRouter-Package -destination 'platform=macOS,arch=arm64'
 ```
 
 Open the separately installed app once to register its agent. If macOS asks,
-enable it in Login Items. Pick the active engine in Pico Server under
-**Settings → Engines**. The menu in **Settings → Models** filters the
-download list. Only the selected engine serves chat. Embeddings stay on MLX.
+enable it in Login Items. In Pico Server, **Settings → Engines** lists each
+available engine, its model count and any missing folder access. Open an
+engine’s settings from that row, choose folders in EngineRouter, then select the
+default in Pico Server under **Settings → Models**. Pico’s downloads and
+embeddings stay on MLX. Requests can address any available engine by model ID.
 
 The Xcode project's `project.xcworkspace/xcshareddata/swiftpm/Package.resolved`
 shares the root package's pins and adds Sparkle for the app. When changing a

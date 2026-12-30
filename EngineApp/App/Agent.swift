@@ -45,21 +45,29 @@ enum Agent {
     private static let log = Logger(subsystem: "com.starlingprotocol.enginerouter", category: "agent")
 
     @MainActor private static var listening: (NSXPCListener, EngineListener)?
+    @MainActor private static var libraryMonitor: DispatchSourceFileSystemObject?
     @MainActor private static var bundleMonitor: DispatchSourceFileSystemObject?
 
     static func run() -> Never {
         Task { @MainActor in
             let record = processRecord
             let version = AppVersion.current
-            let engines = EngineRecord.read().map { description in
-                ProcessEngine(description) {
-                    try Engines.startWorker(description.name, version: version, record: record)
+            let settings = (try? LibrarySettings.read()) ?? LibrarySettings()
+            let engines = await Task.detached {
+                EngineRecord.read().map { description in
+                    let library = EngineLibrary(selection: settings.folders[description.name], engine: description)
+                    let worker = ProcessEngine(description) {
+                        try Engines.startWorker(description.name, version: version, record: record,
+                                                folders: [library.root?.url, library.cache?.url].compactMap { $0 })
+                    }
+                    return CompanionEngine(worker: worker, entries: library.entries, libraryStatus: library.status)
                 }
-            }
+            }.value
             let server = EngineServer(engines: engines, version: version)
             let delegate = EngineListener(
                 server: server,
                 codeSigningRequirement: codeSigningRequirement(team: team, appStoreIdentifiers: picoIdentifiers))
+            watchLibraries(settings, delegate: delegate)
             watchForReplacement(of: Bundle.main.bundleURL, delegate: delegate)
             // An agent that crashed left its engines' processes closing their
             // models. Pico counts their memory as taken until they have exited.
@@ -91,6 +99,24 @@ enum Agent {
         }
         bundleMonitor = monitor
         monitor.activate()
+    }
+
+    /// Atomic saves replace the settings file. Watch its parent, ignoring
+    /// the process record and other unrelated writes in the same directory.
+    @MainActor private static func watchLibraries(_ initial: LibrarySettings, delegate: EngineListener) {
+        try? FileManager.default.createDirectory(at: supportFolder, withIntermediateDirectories: true)
+        let fd = open(supportFolder.path, O_EVTONLY | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        let monitor = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        let check: @Sendable () -> Void = {
+            guard let current = try? LibrarySettings.read(), current.revision != initial.revision else { return }
+            delegate.drain { exit(0) }
+        }
+        monitor.setCancelHandler { close(fd) }
+        monitor.setEventHandler(handler: check)
+        monitor.setRegistrationHandler(handler: check)
+        monitor.activate()
+        libraryMonitor = monitor
     }
 
     private static var supportFolder: URL {

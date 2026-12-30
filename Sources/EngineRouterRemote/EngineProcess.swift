@@ -32,7 +32,7 @@ public struct EngineProcess: Sendable {
     ///
     /// - Parameter record: Keeps the process's ID while it runs, so that an
     ///   agent that starts after this one crashed can wait for it to exit.
-    public static func start(executable: URL, arguments: [String], record: ProcessRecord? = nil) throws -> EngineProcess {
+    public static func start(executable: URL, arguments: [String], record: ProcessRecord? = nil, folders: [URL] = []) throws -> EngineProcess {
         let toProcess = Pipe()
         let fromProcess = Pipe()
         // `Process` gives a child only its standard input, output and error, so
@@ -40,6 +40,12 @@ public struct EngineProcess: Sendable {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
+        let grants = try folders.map { try $0.bookmarkData(options: []) }
+        if !grants.isEmpty {
+            var environment = ProcessInfo.processInfo.environment
+            environment[WorkerAccess.marker] = String(grants.count)
+            process.environment = environment
+        }
         process.standardInput = toProcess
         process.standardOutput = fromProcess
         let exit = ExitSignal()
@@ -49,6 +55,16 @@ public struct EngineProcess: Sendable {
         }
         try process.run()
         record?.add(process.processIdentifier)
+        if !grants.isEmpty {
+            let pipe = toProcess.fileHandleForWriting
+            _ = fcntl(pipe.fileDescriptor, F_SETNOSIGPIPE, 1)
+            do { try WorkerAccess.write(grants, to: pipe) }
+            catch {
+                process.terminate()
+                process.waitUntilExit()
+                throw error
+            }
+        }
         return EngineProcess(
             toProcess: toProcess.fileHandleForWriting, fromProcess: fromProcess.fileHandleForReading,
             exited: { await exit.wait() },

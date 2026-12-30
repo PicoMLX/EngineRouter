@@ -20,6 +20,13 @@ Helpers/Magnitude/build.sh "$out"
 python3 Helpers/Magnitude/test_worker.py "$out/enginerouter-magnitude"
 ```
 
+The build checks the preparation child with zero, one and two folder grants.
+The parent creates new implicit bookmarks from its resolved library and cache
+URLs. Magnitude writes these to the child's private stdin before the native
+handshake. Only the count goes in the environment. The test sends a mismatched
+build ID so the child replies and exits before opening a checkpoint. The test
+binary stays in the build directory.
+
 Set `MAGNITUDE_WORKER` to the resulting executable's absolute path when
 building the companion. Keep `Magnitude-LICENSE.txt` beside that file.
 The build embeds and signs the worker, copies the license and asks the
@@ -32,17 +39,17 @@ The build applies `stop-tokens.patch` only to the private source copy and
 marks its descriptor as modified. Magnitude normally requires exactly the
 GGUF stop set and strips a terminating ID before the host sees it. The
 patch allows an empty native stop set for unconstrained requests. The
-worker can then enforce Pico's exact stop set, suppress the matching token
+worker can then enforce EngineRouter's exact stop set, suppress the matching token
 and return its ID in the completion. Grammar-bound requests retain the
 upstream check.
 
 ## Prepare a local model
 
-PicoCore needs Hugging Face metadata and a chat template from the **same
+EngineRouter needs Hugging Face metadata and a chat template from the **same
 checkpoint** to format prompts. Magnitude reads the weights and tokenizer
 from one complete GGUF model. Place all these files together in a fresh folder,
 without symlinks, additional quants, projectors or MLX weights.
-PicoCore compares token IDs with the worker before generating.
+EngineRouter compares token IDs with the worker before generating.
 
 For example, the following downloads about 230 MB from LiquidAI's public
 [LFM2-350M GGUF](https://huggingface.co/LiquidAI/LFM2-350M-GGUF/tree/8fdc9d526b7ed346b19257551b05816c7912ecc2)
@@ -68,11 +75,9 @@ shell as the build.
 python3 Helpers/Magnitude/test_worker.py "$out/enginerouter-magnitude" "$model"
 ```
 
-With the companion enabled, choose **Magnitude** in Pico Server’s
-**Settings → Engines** and import this folder with **Add Model from Disk**
-in **Settings → Models**. Use Pico’s shared app-group library so the
-sandboxed worker can read the copied files. A standalone GGUF lacks the
-files Pico uses for chat and tool formatting.
+Choose this folder under **Magnitude** in EngineRouter and select the
+model in Pico Server’s **Settings → Models**. Keep the tokenizer and
+template next to the GGUF for chat and tool formatting.
 
 ## DeepSeek V4.1 Flash 1214
 

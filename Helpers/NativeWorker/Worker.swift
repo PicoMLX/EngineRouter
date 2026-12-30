@@ -22,6 +22,8 @@ enum Worker {
             #endif
             try output.write(contentsOf: JSONEncoder().encode(RemoteEngineDescription(engine)))
         case "--serve-engine":
+            let grants = try WorkerAccess.receive()
+            defer { withExtendedLifetime(grants) {} }
             await EngineServer(engines: [engine], version: revision).serve(input: .standardInput, output: output)
         default: exit(EX_USAGE)
         }

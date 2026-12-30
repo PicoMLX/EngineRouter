@@ -35,7 +35,7 @@ class ReleaseEngineTests(unittest.TestCase):
             self.write(dependency)
         for relative in release.RESOURCE_LINKS:
             link = self.contents / relative
-            link.symlink_to("../Resources/" + link.name)
+            link.symlink_to(("../Resources/VMLX/" if link.suffix == ".bundle" else "../Resources/") + link.name)
         for notice in release.NOTICES.read_text().splitlines():
             self.write("Resources/" + notice)
 
@@ -66,7 +66,7 @@ class ReleaseEngineTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, relative):
                         release.check_bundle(self.app)
                     link.unlink()
-            link.symlink_to("../Resources/" + link.name)
+            link.symlink_to(("../Resources/VMLX/" if link.suffix == ".bundle" else "../Resources/") + link.name)
 
     def test_rejects_linked_data_and_signed_resource_bundles(self):
         metal = self.contents / "Resources/mlx.metallib"
@@ -76,7 +76,7 @@ class ReleaseEngineTests(unittest.TestCase):
             release.check_bundle(self.app)
         metal.unlink()
         metal.write_text("fixture")
-        self.write("Resources/mlx-swift_Cmlx.bundle/Contents/_CodeSignature/CodeResources")
+        self.write("Resources/VMLX/mlx-swift_Cmlx.bundle/Contents/_CodeSignature/CodeResources")
         with self.assertRaisesRegex(ValueError, "Unexpected signature"):
             release.check_bundle(self.app)
 

@@ -7,7 +7,7 @@ the [separate macOS companion](EngineApp/README.md) for other engines.
 - An **engine** keeps its own batching, scheduling and KV cache.
 - The **router** decides which engine serves a model, loads and unloads
   models, and holds one memory budget across all engines.
-- The **app** above it keeps chat templates, the tool loop, users and
+- The **app** above it keeps the tool loop, users and
   conversations. For Pico that app layer is
   [PicoCore](https://github.com/PicoMLX/picocore).
 
@@ -56,7 +56,7 @@ that reads the reply and the engine that writes it end it on the same tokens.
 The companion builds of mlx-serve, TensorFold and Magnitude accept a
 per-request set. An empty set runs the reply to its token limit. With no
 set the engine uses its checkpoint defaults. Engines with fixed stops can
-report their IDs through `stopTokens()`. PicoCore checks these for equality
+report their IDs through `stopTokens()`. EngineRouterChat checks these for equality
 before generating, as it does for the vMLX companion helper.
 
 A character can span several tokens, and half of one decodes to nothing or to
@@ -92,8 +92,13 @@ if let chat = model as? any ChatModel {
 
 `countPromptTokens` counts a request's prompt in the same layout. Between the
 adapter and its engine the request travels as an OpenAI Chat Completions body
-and the reply as its streamed chunks. So far Local Code's models are chat
-models; the others are token-level.
+and the reply as its streamed chunks. The companion exposes every model through chat. Local Code handles
+its own chat format. The `EngineRouterChat` adapter formats prompts, checks
+tokenizer and stop-token compatibility, counts prompts and parses streamed
+replies for token workers. With `.required` or `.function(name)`, the adapter
+checks the offered tools before rendering and buffers the turn until it has
+validated every call. Missing or disallowed calls fail the turn. Automatic
+selection continues to stream. See [model libraries](EngineApp/README.md#model-libraries).
 
 `Router.open` opens the model on the engine the caller names and charges the
 model's `loadBytes` against the budget. The router never picks an engine: it

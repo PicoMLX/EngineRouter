@@ -4,6 +4,18 @@ import Foundation
 import Synchronization
 import XPC
 
+/// A companion endpoint advertises only registrations it owns. Workers keep
+/// the original token protocol, including the Rust and vMLX helpers.
+public protocol LibraryEngine: InferenceEngine {
+    var library: [LibraryModel] { get }
+    var libraryStatus: EngineLibraryStatus? { get }
+    func resetCrashCount(of model: EngineModel) async
+}
+
+public extension LibraryEngine {
+    var libraryStatus: EngineLibraryStatus? { nil }
+}
+
 /// Serves engines to clients in other processes, which reach them through
 /// ``RemoteEngines``.
 ///
@@ -310,6 +322,9 @@ actor ServerSession {
             if let expected = request.registration {
                 return reply(id, await server.checkRegistration(expected))
             }
+            if request.supportsLibraries != true, server.engines.values.contains(where: { $0 is any LibraryEngine }) {
+                return reply(id, .failure(.message("Update Pico to use EngineRouter model libraries.")))
+            }
             let greeting = await server.admit(session: self.id, app: app)
             if case .hello = greeting {
                 self.app = app
@@ -323,6 +338,14 @@ actor ServerSession {
         guard let app else { return reply(id, .failure(.message(ServerError.noHello.description))) }
         let server = server
         let session = self.id
+        // A token API must never bypass the companion's chat adapter.
+        switch request.call {
+        case .tokenize, .detokenize, .generate, .stopTokens:
+            if server.engines.values.contains(where: { $0 is any LibraryEngine }) {
+                return reply(id, .failure(.message("EngineRouter model libraries support chat only.")))
+            }
+        default: break
+        }
         switch request.call {
         case .hello:
             break
@@ -340,12 +363,20 @@ actor ServerSession {
         case .resetCrashCount(let name, let model):
             run(id, engine: name) { engine in
                 // Only an engine that runs its models in a process of its own counts crashes.
-                await (engine as? ProcessEngine)?.resetCrashCount(of: model)
+                if let library = engine as? any LibraryEngine {
+                    await library.resetCrashCount(of: model)
+                } else {
+                    await (engine as? ProcessEngine)?.resetCrashCount(of: model)
+                }
                 return .done
             }
         case .open(let name, let model, let memoryLimit):
             guard let engine = server.engines[name] else {
                 return reply(id, .failure(.message(ServerError.unknownEngine(name).description)))
+            }
+            if let library = engine as? any LibraryEngine,
+               !library.library.contains(where: { $0.reference == model }) {
+                return reply(id, .failure(.message("Unknown EngineRouter model.")))
             }
             // Counted before the session takes its next request, so it holds
             // the server even if the session ends while the engine opens it.
@@ -417,13 +448,26 @@ actor ServerSession {
         writer.send(RemoteReply(id: id, result: .failure(.message(ServerError.answerTooLarge.description))))
     }
 
+    /// File errors from the agent or a worker can contain private directory names.
+    private func failure(_ error: any Error) -> RemoteFailure {
+        let failure = RemoteFailure(error)
+        guard server.engines.values.contains(where: { $0 is any LibraryEngine }) else { return failure }
+        switch failure {
+        case .router, .remote(.stoppedAfterCrashes), .remote(.engineProcessEnded), .remote(.malformedReply):
+            return failure
+        default:
+            if let chat = error as? ChatError { return .message(chat.description) }
+            return .message("EngineRouter could not serve the request. Check the model files and folder access in EngineRouter.")
+        }
+    }
+
     private func run(_ id: UInt64, _ work: @escaping @Sendable () async throws -> RemoteReply.Result) {
         running[id] = Task {
             let result: RemoteReply.Result
             do {
                 result = try await work()
             } catch {
-                result = .failure(RemoteFailure(error))
+                result = .failure(failure(error))
             }
             reply(id, result)
             running[id] = nil
@@ -475,7 +519,7 @@ actor ServerSession {
                 // Cancelled, or the engine ended the stream without finishing it.
                 reply(id, .ended)
             } catch {
-                reply(id, .failure(RemoteFailure(error)))
+                reply(id, .failure(failure(error)))
             }
             finish(id)
         }

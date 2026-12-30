@@ -1,6 +1,7 @@
 //! EngineRouter's token protocol, running inside the companion's isolated worker.
 //! The default Magnitude kernels require no tuning cache, service, or network.
-mod inference;
+#[path = "inference.rs"]
+pub(crate) mod inference;
 
 use inference::{Generation, Loaded, Model};
 use magnitude_generation::TokenId;
@@ -273,7 +274,86 @@ impl Server {
     }
 }
 
+// Same private launch prefix as WorkerAccess.swift. The CFURL references
+// own their implicit extensions for the lifetime of this short-lived process.
+pub(crate) const FOLDER_COUNT: &str = "ENGINE_ROUTER_FOLDER_COUNT";
+
+// The agent's marker is never meaningful on the native preparation pipe.
+pub(crate) const PREPARE_COUNT: &str = "ENGINE_ROUTER_PREPARE_FOLDER_COUNT";
+
+pub(crate) fn receive_folders(forward: bool) -> io::Result<()> {
+    use std::ffi::c_void;
+    type Ref = *const c_void;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFDataCreate(allocator: Ref, bytes: *const u8, length: isize) -> Ref;
+        fn CFURLCreateByResolvingBookmarkData(
+            allocator: Ref, data: Ref, options: usize, relative: Ref, keys: Ref,
+            stale: *mut u8, error: *mut Ref,
+        ) -> Ref;
+        fn CFURLCreateBookmarkData(
+            allocator: Ref, url: Ref, options: usize, keys: Ref, relative: Ref, error: *mut Ref,
+        ) -> Ref;
+        fn CFDataGetLength(data: Ref) -> isize;
+        fn CFDataGetBytePtr(data: Ref) -> *const u8;
+        fn CFRelease(value: Ref);
+    }
+    let marker = if forward { FOLDER_COUNT } else { PREPARE_COUNT };
+    let Ok(value) = std::env::var(marker) else { return Ok(()) };
+    let count = match value.as_str() {
+        "1" => 1, "2" => 2, _ => return Err(io::Error::other("invalid folder count")),
+    };
+    let mut input = io::stdin().lock();
+    let mut grants = Vec::new();
+    for _ in 0..count {
+        let mut prefix = [0; 4];
+        input.read_exact(&mut prefix)?;
+        let size = u32::from_be_bytes(prefix) as usize;
+        if !(1..=1 << 20).contains(&size) { return Err(io::Error::other("invalid bookmark size")); }
+        let mut bytes = vec![0; size];
+        input.read_exact(&mut bytes)?;
+        let null = std::ptr::null();
+        unsafe {
+            let data = CFDataCreate(null, bytes.as_ptr(), size as isize);
+            if data.is_null() { return Err(io::Error::other("missing bookmark")); }
+            let url = CFURLCreateByResolvingBookmarkData(
+                null, data, 1 << 8, null, null, &mut 0, std::ptr::null_mut(),
+            );
+            CFRelease(data);
+            if url.is_null() { return Err(io::Error::other("cannot access model library")); }
+            if forward {
+                // Issue a new implicit grant from the resolved URL for the next exec.
+                let grant = CFURLCreateBookmarkData(null, url, 0, null, null, std::ptr::null_mut());
+                if grant.is_null() {
+                    return Err(io::Error::other("cannot share model library"));
+                }
+                let length = CFDataGetLength(grant);
+                if !(1..=1 << 20).contains(&length) {
+                    CFRelease(grant);
+                    return Err(io::Error::other("invalid child bookmark size"));
+                }
+                grants.extend_from_slice(&(length as u32).to_be_bytes());
+                grants.extend_from_slice(std::slice::from_raw_parts(
+                    CFDataGetBytePtr(grant), length as usize,
+                ));
+                CFRelease(grant);
+            }
+        }
+    }
+    if forward {
+        magnitude_engine::worker::CHILD_PREFIX
+            .set((count, grants))
+            .map_err(|_| io::Error::other("duplicate folder grants"))?;
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        Some("--serve-engine") => receive_folders(true)?,
+        Some("--prepare-worker") => receive_folders(false)?,
+        _ => {}
+    }
     magnitude_executor::main("enginerouter-magnitude", || {
         match std::env::args().nth(1).as_deref() {
             Some("--prepare-worker") => {

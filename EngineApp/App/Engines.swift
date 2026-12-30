@@ -134,7 +134,7 @@ enum Engines {
         #endif
     }
 
-    static func startWorker(_ name: String, version: String, record: ProcessRecord) throws -> EngineProcess {
+    static func startWorker(_ name: String, version: String, record: ProcessRecord, folders: [URL]) throws -> EngineProcess {
         if Kind(rawValue: name) == .vmlx {
             // This child doesn't run our --engine entry point. Check the
             // bundle on disk as it may have been replaced since agent launch.
@@ -143,11 +143,11 @@ enum Engines {
                 let fields = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
                 AppVersion.string(from: fields) == version
             else { throw EngineAppError.updated }
-            let helper = try EngineProcess.start(executable: Kind.vmlx.url, arguments: [], record: record)
+            let helper = try EngineProcess.start(executable: Kind.vmlx.url, arguments: [], record: record, folders: folders)
             return VMLXEngine.supervised(helper, version: version)
         }
         return try EngineProcess.start(
-            executable: Bundle.main.executableURL!, arguments: ["--engine", name, version], record: record)
+            executable: Bundle.main.executableURL!, arguments: ["--engine", name, version], record: record, folders: folders)
     }
 
     /// Serves engine `name` over standard input and output until the input
@@ -155,6 +155,15 @@ enum Engines {
     static func serve(_ name: String, agentVersion: String?) -> Never {
         let output = answersOnly(for: name)
         Task {
+            // exec workers must redeem their grants in the final executable.
+            let grants: [URL]
+            switch Kind(rawValue: name) {
+            case .magnitude, .layr, .splash: grants = []
+            default:
+                do { grants = try WorkerAccess.receive() }
+                catch { exit(EX_NOPERM) }
+            }
+            defer { withExtendedLifetime(grants) {} }
             let engine: any InferenceEngine
             do {
                 // An existing session can start a worker lazily after Sparkle

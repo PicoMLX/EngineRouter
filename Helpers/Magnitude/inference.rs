@@ -201,8 +201,7 @@ impl Model {
 
     pub fn open(&self) -> Result<Loaded, String> {
         let (resolved, _) = self.planned()?;
-        let mut worker = Command::new(std::env::current_exe().map_err(message)?);
-        worker.arg("--prepare-worker");
+        let worker = prepare_command(std::env::current_exe().map_err(message)?);
         let engine = start_in_process(resolved, worker, |_| {}).map_err(message)?;
         let peak = AtomicU64::new(active(&engine.ready_info().census));
         Ok(Loaded {
@@ -210,6 +209,18 @@ impl Model {
             peak,
         })
     }
+}
+
+pub(crate) fn prepare_command(executable: PathBuf) -> Command {
+    let mut worker = Command::new(executable);
+    worker
+        .arg("--prepare-worker")
+        .env_remove(super::FOLDER_COUNT)
+        .env_remove(super::PREPARE_COUNT);
+    if let Some((count, _)) = magnitude_engine::worker::CHILD_PREFIX.get() {
+        worker.env(super::PREPARE_COUNT, count.to_string());
+    }
+    worker
 }
 
 pub struct Loaded {
