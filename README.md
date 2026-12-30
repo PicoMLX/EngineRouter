@@ -95,7 +95,10 @@ adapter and its engine the request travels as an OpenAI Chat Completions body
 and the reply as its streamed chunks. The companion exposes every model through chat. Local Code handles
 its own chat format. The `EngineRouterChat` adapter formats prompts, checks
 tokenizer and stop-token compatibility, counts prompts and parses streamed
-replies for token workers. See [model libraries](EngineApp/README.md#model-libraries).
+replies for token workers. With `.required` or `.function(name)`, the adapter
+checks the offered tools before rendering and buffers the turn until it has
+validated every call. Missing or disallowed calls fail the turn. Automatic
+selection continues to stream. See [model libraries](EngineApp/README.md#model-libraries).
 
 `Router.open` opens the model on the engine the caller names and charges the
 model's `loadBytes` against the budget. The router never picks an engine: it

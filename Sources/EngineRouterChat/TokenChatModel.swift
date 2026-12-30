@@ -272,8 +272,60 @@ private func fallbackReasoningParser(
     return ReasoningTagParser(initialCloseTag: closeTag)
 }
 
+/// Token workers cannot constrain sampling to a tool grammar. For a forced
+/// choice, validate the whole turn before handing any part of it to the host.
+struct TokenChatTools {
+    let specs: [ToolSpec]
+    private let requiredNames: Set<String>?
+    private let disabled: Bool
+    private var pending: [ChatEvent] = []
+    private(set) var called = false
+
+    init(_ request: ChatRequest, dialect: ToolCallFormat?) throws {
+        disabled = request.toolChoice == .none
+        var tools = try disabled ? [] : request.tools.map { try $0.spec() }
+        if dialect == .dsmlV41 { tools = tools.map(DeepseekV41Turn.qualified) }
+        func name(_ spec: ToolSpec) -> String? {
+            (spec["function"] as? ToolSpec)?["name"] as? String
+        }
+        switch request.toolChoice {
+        case .none, .auto:
+            requiredNames = nil
+        case .required, .function:
+            if case .function(let selected) = request.toolChoice {
+                tools = tools.filter { name($0) == selected }
+            }
+            let names = tools.compactMap(name)
+            guard !names.isEmpty, names.count == tools.count, !names.contains("") else {
+                throw ChatError.engine("The required tool is unavailable.")
+            }
+            requiredNames = Set(names)
+        }
+        specs = tools
+    }
+
+    mutating func send(_ event: ChatEvent, to output: AsyncThrowingStream<ChatEvent, any Error>.Continuation) throws {
+        if case .toolCall(let call) = event {
+            guard !disabled, requiredNames?.contains(call.name) ?? true else {
+                throw ChatError.engine("The model called a tool disallowed by tool_choice.")
+            }
+            called = true
+        }
+        if requiredNames != nil {
+            guard case .finished = event else {
+                pending.append(event)
+                return
+            }
+            guard called else { throw ChatError.engine("The model did not call a required tool.") }
+            for item in pending { output.yield(item) }
+            pending.removeAll()
+        }
+        output.yield(event)
+    }
+}
+
 extension TokenChatModel {
-    private func prepare(_ request: ChatRequest) async throws -> sending (LMInput, [ToolSpec]) {
+    private func prepare(_ request: ChatRequest) async throws -> sending (LMInput, TokenChatTools) {
         let dialect = await format.configuration.toolCallFormat
         var messages = try request.messages.map { try $0.message() }
         if dialect != .dsmlV41 {
@@ -283,14 +335,12 @@ extension TokenChatModel {
             messages.removeAll { $0.role == .system }
             if !system.isEmpty { messages.insert(.system(system), at: 0) }
         }
-        var tools = try request.tools.map { try $0.spec() }
-        if request.toolChoice == .none { tools = [] }
-        if dialect == .dsmlV41 { tools = tools.map(DeepseekV41Turn.qualified) }
+        let tools = try TokenChatTools(request, dialect: dialect)
         let context = Self.templateContext(
             enableReasoning: disableThinking ? false : request.reasoning,
             reasoningEffort: request.reasoningEffort, toolCallFormat: dialect)
         let prompt = try await format.prepare(input: UserInput(
-            chat: messages, tools: tools.isEmpty ? nil : tools, additionalContext: context))
+            chat: messages, tools: tools.specs.isEmpty ? nil : tools.specs, additionalContext: context))
         return (prompt, tools)
     }
 
@@ -311,7 +361,8 @@ extension TokenChatModel {
     }
 
     private func run(_ request: ChatRequest, into output: AsyncThrowingStream<ChatEvent, any Error>.Continuation) async throws {
-        let (prompt, tools) = try await prepare(request)
+        let (prompt, prepared) = try await prepare(request)
+        var tools = prepared
         let configuration = await format.configuration
         let tokenizer = await format.tokenizer
         var parser = await fallbackReasoningParser(model: format, input: prompt, enableReasoningTags: true)
@@ -333,42 +384,41 @@ extension TokenChatModel {
             stopTokens: Self.routedStopTokens(configuration: configuration, tokenizer: tokenizer)))
         let (events, task) = generateTask(
             promptTokenCount: ids.count, modelConfiguration: configuration, tokenizer: tokenizer,
-            iterator: iterator, tools: tools, reasoningPrimedInside: primed)
+            iterator: iterator, tools: tools.specs, reasoningPrimedInside: primed)
         defer { task.cancel() }
-        func emit(_ segments: [ReasoningTagParser.Segment]) {
+        func send(_ event: ChatEvent) throws { try tools.send(event, to: output) }
+        func emit(_ segments: [ReasoningTagParser.Segment]) throws {
             for segment in segments {
                 switch segment {
-                case .text(let text): output.yield(.text(text))
-                case .reasoning(let thought): output.yield(.reasoning(thought))
+                case .text(let text): try send(.text(text))
+                case .reasoning(let thought): try send(.reasoning(thought))
                 }
             }
         }
-        var called = false
         for await event in events {
             try Task.checkCancellation()
             switch event {
             case .chunk(let text):
-                if !called { emit(parser?.process(text) ?? [.text(text)]) }
+                if !tools.called { try emit(parser?.process(text) ?? [.text(text)]) }
             case .reasoning(let thought):
-                if !called { output.yield(.reasoning(thought)) }
+                if !tools.called { try send(.reasoning(thought)) }
             case .toolCall(let tool):
-                if !called { emit(parser?.finish() ?? []) }
-                called = true
+                if !tools.called { try emit(parser?.finish() ?? []) }
                 let json = try JSONEncoder().encode(tool.function.arguments)
-                output.yield(.toolCall(.init(id: tool.id ?? UUID().uuidString, name: tool.function.name,
-                                             arguments: String(decoding: json, as: UTF8.self))))
+                try send(.toolCall(.init(id: tool.id ?? UUID().uuidString, name: tool.function.name,
+                                         arguments: String(decoding: json, as: UTF8.self))))
             case .rejectedToolCall(let rejection):
-                output.yield(.rejectedToolCall(text: rejection.rawTextPreview, toolName: rejection.toolName,
-                                               detail: rejection.detail ?? rejection.reason.rawValue))
+                try send(.rejectedToolCall(text: rejection.rawTextPreview, toolName: rejection.toolName,
+                                           detail: rejection.detail ?? rejection.reason.rawValue))
             case .steering: break
             case .info(let info):
                 if info.stopReason == .failed { throw info.failure ?? ChatError.incomplete }
                 if let failure = iterator.failure { throw failure }
-                if !called { emit(parser?.finish() ?? []) }
+                if !tools.called { try emit(parser?.finish() ?? []) }
                 let end = iterator.completion
                 let cached = end?.cachedPromptTokenCount ?? 0
-                let reason: ChatCompletion.Reason = info.stopReason == .length ? .length : (called ? .toolCalls : .stop)
-                output.yield(.finished(.init(
+                let reason: ChatCompletion.Reason = info.stopReason == .length ? .length : (tools.called ? .toolCalls : .stop)
+                try send(.finished(.init(
                     reason: reason, promptTokenCount: end.map { $0.promptTokenCount + cached } ?? ids.count,
                     cachedPromptTokenCount: cached, generatedTokenCount: info.generationTokenCount,
                     reasoningTokenCount: info.reasoningTokenCount, promptTime: end?.promptTime ?? info.promptTime,
