@@ -15,7 +15,8 @@ the [separate macOS companion](EngineApp/README.md) for other engines.
 
 The Swift package includes the engine and chat interfaces, a router, Swift
 adapters and the `EngineRouterRemote` transport. The companion can package
-mlx-serve, TensorFold, Magnitude and vMLX independently. Magnitude speaks the
+mlx-serve, TensorFold, Magnitude and vMLX independently. Experimental builds
+can also include [Layr and Splash](Helpers/NativeWorker/README.md). Magnitude speaks the
 token protocol directly from Rust. The companion can also stage
 [Local Code](Helpers/LocalCode/README.md) for development.
 See the [companion build instructions](EngineApp/README.md#engines)
@@ -133,6 +134,8 @@ is sent as `reasoning_effort`, for a model whose chat format takes it.
 | Engine | How it is sourced | Licence | State |
 |---|---|---|---|
 | [mlx-swift-lm](https://github.com/PicoMLX/mlx-swift-lm) | Our fork, on the same branch requirement PicoCore uses | MIT | `EngineRouterMLX`, text only, one request at a time per call; see below |
+| [Layr MLXFast](https://github.com/Layr-Labs/mlxfast-qwen4-35b-a3b-engine) | [Experimental worker](Helpers/Layr/build.sh) with vendored MLX | MIT with third-party notices | Qwen4-35B-A3B, paged KV and embedded MTP when available |
+| [Splash](https://github.com/incoai/splash) | [Experimental worker](Helpers/Splash/build.sh) with native Splash 1.9.3 | Apache-2.0 | DFlash2, Metal and optional ANE prefill, M3 or newer |
 | [Local Code](https://github.com/drawthingsai/local-code-community) | [Our fork](https://github.com/PicoMLX/local-code-community/tree/engine-router), built locally into a dynamic library | GPL-3.0 | `EngineRouterLocalCode`, macOS only, DeepSeek 4.1 and GLM 5.3 Flash checkpoints; see the licence note |
 | [mlx-serve](https://github.com/ddalcu/mlx-serve) | [26.12.4](https://github.com/ddalcu/mlx-serve/releases/tag/v26.12.4) with the [PicoMLX bridge](Helpers/MLXServe/build.sh), built with its own copy of MLX | MIT | `EngineRouterMLXServe`, macOS 26.2 or later, text only; see below |
 | [Sushi](https://github.com/beamivalice/sushi) EXL3 | Through mlx-serve's vendored EXL3 module | Via mlx-serve | In the mlx-serve library, not yet run with an EXL3 model |

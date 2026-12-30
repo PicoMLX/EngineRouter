@@ -1,6 +1,7 @@
 import EngineRouter
 import EngineRouterRemote
 import Foundation
+import Metal
 import Testing
 
 struct EngineRecordTests {
@@ -21,11 +22,19 @@ struct EngineRecordTests {
         let tensorFold = RemoteEngineDescription(StubEngine(name: "tensorfold"))
         let mlxServe = RemoteEngineDescription(StubEngine(name: "mlx-serve"))
         let localCode = RemoteEngineDescription(StubEngine(name: "local-code"))
-        let data = try JSONEncoder().encode([tensorFold, mlxServe, localCode])
+        let layr = RemoteEngineDescription(StubEngine(name: "layr"))
+        let splash = RemoteEngineDescription(StubEngine(name: "splash"))
+        let data = try JSONEncoder().encode([tensorFold, mlxServe, localCode, layr, splash])
         var expected: [RemoteEngineDescription] = []
         if #available(macOS 26, *) { expected.append(tensorFold) }
         if #available(macOS 26.2, *) { expected.append(mlxServe) }
         if #available(macOS 27, *) { expected.append(localCode) }
+        if #available(macOS 26.2, *) { expected.append(layr) }
+        if #available(macOS 26.4, *), MTLCreateSystemDefaultDevice()?.supportsFamily(.apple9) == true {
+            expected.append(splash)
+        }
+        #expect(Engines.title(for: "layr") == "Layr MLXFast")
+        #expect(Engines.title(for: "splash") == "Splash")
         #expect(EngineRecord.decode(data) == expected)
     }
 

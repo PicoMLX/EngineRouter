@@ -71,6 +71,8 @@ listed companion inputs out of Pico Server.
 | [TensorFold](../Helpers/TensorFold/README.md) | `TENSORFOLD_LIBRARY` | `libPicoTensorFold.dylib` with `TensorFold-Licenses/` |
 | [Magnitude](../Helpers/Magnitude/README.md) | `MAGNITUDE_WORKER` | `enginerouter-magnitude` with `Magnitude-LICENSE.txt` |
 | [vMLX](../Helpers/VMLX/) | `VMLX_HELPER` | `enginerouter-vmlx-helper` with both SwiftPM resource bundles, `libswiftCompatibilitySpan.dylib` and `VMLX-Licenses/` |
+| [Layr MLXFast](../Helpers/NativeWorker/README.md) | `LAYR_WORKER` | `enginerouter-layr`, Layr's `mlx.metallib`, three resource bundles and `Layr-Licenses/` |
+| [Splash](../Helpers/NativeWorker/README.md) | `SPLASH_WORKER` | `enginerouter-splash`, both Splash Metal libraries, two resource bundles and `Splash-Licenses/` |
 | [Local Code](../Helpers/LocalCode/README.md) | `LOCAL_CODE_LIBRARY` | `PicoLocalCodeNative.dylib` with `LocalCode-Licenses/` |
 
 The standard companion builds mlx-serve 26.12.4, TensorFold 1.4.3,
@@ -79,6 +81,10 @@ Magnitude 0.3.31 and the untagged vmlx-swift revision used by Osaurus
 Use Zig 0.17.1 for mlx-serve and 0.17.0 for TensorFold. Set
 `ZIG_0171_BIN` and `ZIG_0170_BIN` to the respective directories containing
 `zig` in the example below.
+
+Layr and Splash are optional experimental workers. See [building the native
+workers](../Helpers/NativeWorker/README.md) for model layouts and ANE behavior.
+The standard release check still expects the four engines above.
 
 Local Code is a separate opt-in build setting for development. See the
 [licence note](../README.md#licence-note) before distributing a build with
@@ -112,7 +118,8 @@ The embed phase removes omitted engines, asks each configured worker for
 its descriptor, then signs the helpers with sandbox inheritance. The build
 fails if it cannot generate the record. The window and the agent use the
 same record, filtered for the running OS. TensorFold requires macOS 26,
-mlx-serve requires 26.2 and Local Code requires 27. The host targets macOS 15. Test on the target OS
+mlx-serve and Layr require 26.2, Splash requires 26.4 and an M3 or newer,
+and Local Code requires 27. The host targets macOS 15. Test on the target OS
 and hardware before distributing a build.
 
 To check a packaged engine without adding a login item, run from the package

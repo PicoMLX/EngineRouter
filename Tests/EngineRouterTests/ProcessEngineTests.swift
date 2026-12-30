@@ -54,11 +54,12 @@ struct ProcessEngineTests {
         #expect(limits.withLock { $0 } == [100, 100])
     }
 
-    @Test("Magnitude retires after close and a new open waits for actual process exit")
-    func magnitudeWorkerExitsOnClose() async throws {
-        let launcher = Launcher { n in PausingEngine(name: "magnitude", isExclusive: true, tokens: [n]) }
+    @Test("Native workers retire after close and a new open waits for actual process exit",
+          arguments: ["magnitude", "layr", "splash"])
+    func nativeWorkerExitsOnClose(name: String) async throws {
+        let launcher = Launcher { n in PausingEngine(name: name, isExclusive: true, tokens: [n]) }
         let engine = Self.engine(launcher, exitGrace: .seconds(20),
-                                 description: PausingEngine(name: "magnitude", isExclusive: true, tokens: []))
+                                 description: PausingEngine(name: name, isExclusive: true, tokens: []))
         var loaded = try await engine.open(model)
         // No successful generation to reset the crash count between closes.
         for n in 1...4 {

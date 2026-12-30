@@ -1,0 +1,4 @@
+module SplashRuntime {
+    header "Bridge.h"
+    export *
+}

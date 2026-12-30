@@ -13,7 +13,7 @@ private enum LiveEngineApp {
 }
 
 /// Runs a packaged worker as the agent does, without installing the agent.
-/// Set ENGINEROUTER_ENGINE_APP_ENGINE for tensorfold, magnitude, vmlx or local-code.
+/// Set ENGINEROUTER_ENGINE_APP_ENGINE for tensorfold, magnitude, layr, splash, vmlx or local-code.
 ///
 ///     ENGINEROUTER_ENGINE_APP=/path/to/EngineRouter.app \
 ///     ENGINEROUTER_ENGINE_APP_MODEL_DIR=/path/to/model swift test --filter EngineAppLiveTests
