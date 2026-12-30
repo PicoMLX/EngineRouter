@@ -57,6 +57,15 @@ cp "$here/Worker.swift" "$here/Generation.swift" "$src"/*.swift Sources/Worker/
 printf 'let revision = "%s"\n' "$revision" > Sources/Worker/Revision.swift
 options=(-c release --product Worker -j 6 --only-use-versions-from-resolved-file)
 if [[ $engine == layr ]]; then
+    # Patch the verified original even on incremental builds. The sampler's
+    # internal row ID must not randomize an explicitly seeded request.
+    sampler=Vendor/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/SamplerV2.swift
+    tar -xOf "$archive" "${upstream#*/}-$revision/$sampler" > "$sampler.original"
+    patch -s -F 0 -o "$sampler.new" "$sampler.original" < "$src/seeded-sampling.patch"
+    if ! cmp -s "$sampler.new" "$sampler"; then
+        mv "$sampler.new" "$sampler"
+    fi
+    rm -f "$sampler.original" "$sampler.new"
     mkdir -p Sources/MLXRunners
     cp Vendor/mlx-swift-lm/Libraries/MLXRunners/{Runner,RunnerDrafterSeam,RunnerLoadSummary,Qwen4Runner,Stepper}.swift Sources/MLXRunners/
     MLXFAST_MLX_METALLIB="$out/mlx.metallib" tools/build-mlx-metallib.sh

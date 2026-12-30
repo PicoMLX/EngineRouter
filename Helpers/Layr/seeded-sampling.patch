@@ -1,0 +1,19 @@
+--- a/Vendor/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/SamplerV2.swift
++++ b/Vendor/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/SamplerV2.swift
+@@ -74,3 +74,5 @@
+             RowState(
+-                id: row.id,
++                // EngineRouter uses a fresh ID for routing and cancellation on every submit.
++                // Keep the ID in the noise key only for requests without an explicit seed.
++                id: row.params.seed == nil ? row.id : CBv2RequestID(0),
+                 seed: row.params.seed ?? fallbackSeed,
+@@ -154,3 +156,3 @@
+             let (a, b) = CBv2TopKFirstDraw.keyWords(
+-                Self.mix(seed: row.seed ?? fallbackSeed, id: row.id, step: row.step))
++                Self.mix(seed: row.seed ?? fallbackSeed, id: row.seed == nil ? row.id : 0, step: row.step))
+             words.append(contentsOf: [a, b])
+@@ -235,3 +237,3 @@
+             let key = MLXRandom.key(
+-                Self.mix(seed: row.seed ?? fallbackSeed, id: row.id, step: row.step))
++                Self.mix(seed: row.seed ?? fallbackSeed, id: row.seed == nil ? row.id : 0, step: row.step))
+             perRow.append(Self.exponentialNoise(vocab: vocab, key: key))

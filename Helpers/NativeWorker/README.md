@@ -44,6 +44,11 @@ and reply at 32,768 tokens. Its MLX and Metal sources are isolated from
 Pico's and MLX Serve's. A raw-ID benchmark checkpoint without tokenizer
 files cannot satisfy the companion's tokenizer contract.
 
+The worker patches the pinned Layr sampler during packaging. An explicit seed
+and token position determine the random stream for both decode and MTP
+verification. Unseeded requests still mix in their random request ID. Every
+request keeps its own ID for scheduling and cancellation, even with equal seeds.
+
 **Splash** (`splash`, macOS 26.4+, M3 or newer) needs a supported target and
 its matching [DFlash2 draft](https://github.com/incoai/splash/blob/0f6074d4fb75d46f692ba410fe993916ae7b6cec/install/families.py).
 For a standalone checkpoint, use the regular MLX folder layout above and put the draft's
